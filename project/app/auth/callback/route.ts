@@ -1,5 +1,5 @@
+import { createServerClient } from "@supabase/ssr"
 import { NextResponse, type NextRequest } from "next/server"
-import { createClient } from "@/lib/supabase/server"
 import { resolveAuthCallbackAction } from "@/lib/supabase/password-recovery"
 
 export async function GET(request: NextRequest) {
@@ -17,18 +17,42 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(`${origin}${action.targetPath}`)
   }
 
-  const supabase = await createClient()
+  let response = NextResponse.redirect(`${origin}${action.targetPath}`)
+
+  const supabase = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    {
+      cookies: {
+        getAll() {
+          return request.cookies.getAll()
+        },
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value, options }) => {
+            response.cookies.set(name, value, options)
+          })
+        },
+      },
+    },
+  )
+
+  const redirectError = (targetPath: string) => NextResponse.redirect(`${origin}${targetPath}`)
 
   if (action.kind === "exchange_code") {
     const { error } = await supabase.auth.exchangeCodeForSession(action.code)
-    if (!error) {
-      return NextResponse.redirect(`${origin}${action.targetPath}`)
+    if (error) {
+      return redirectError(
+        action.targetPath === "/update-password"
+          ? "/forgot-password?error=otp_expired"
+          : "/login?error=auth_callback_failed",
+      )
     }
-    const fallbackErrorTarget =
-      action.targetPath === "/update-password"
-        ? "/forgot-password?error=otp_expired"
-        : "/login?error=auth_callback_failed"
-    return NextResponse.redirect(`${origin}${fallbackErrorTarget}`)
+
+    if (action.targetPath.startsWith("/login")) {
+      await supabase.auth.signOut()
+    }
+
+    return response
   }
 
   const { error } = await supabase.auth.verifyOtp({
@@ -36,13 +60,17 @@ export async function GET(request: NextRequest) {
     type: action.otpType,
   })
 
-  if (!error) {
-    return NextResponse.redirect(`${origin}${action.targetPath}`)
+  if (error) {
+    return redirectError(
+      action.otpType === "recovery" || action.targetPath === "/update-password"
+        ? "/forgot-password?error=otp_expired"
+        : "/login?error=auth_callback_failed",
+    )
   }
 
-  const fallbackErrorTarget =
-    action.otpType === "recovery" || action.targetPath === "/update-password"
-      ? "/forgot-password?error=otp_expired"
-      : "/login?error=auth_callback_failed"
-  return NextResponse.redirect(`${origin}${fallbackErrorTarget}`)
+  if (action.targetPath.startsWith("/login")) {
+    await supabase.auth.signOut()
+  }
+
+  return response
 }

@@ -11,6 +11,7 @@ export interface RecoveryAuthClient {
     error: { message: string } | null
   }>
   updateUser(attributes: { password: string }): Promise<{ error: { message: string } | null }>
+  signOut?: () => Promise<{ error: { message: string } | null }>
 }
 
 export const ALLOWED_AUTH_OTP_TYPES = new Set<EmailOtpType>([
@@ -25,6 +26,11 @@ export const ALLOWED_AUTH_OTP_TYPES = new Set<EmailOtpType>([
 export function buildRecoveryRedirectUrl(origin: string): string {
   const cleanOrigin = origin.replace(/\/+$/, "")
   return `${cleanOrigin}/auth/callback?next=/update-password`
+}
+
+export function buildSignupRedirectUrl(origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, "")
+  return `${cleanOrigin}/auth/callback?next=${encodeURIComponent("/login?confirmed=1")}`
 }
 
 export function formatRecoveryError(message: string): string {
@@ -61,7 +67,7 @@ export async function requestPasswordResetEmail(
 }
 
 export async function updateRecoveredPassword(
-  authClient: Pick<RecoveryAuthClient, "getUser" | "updateUser">,
+  authClient: Pick<RecoveryAuthClient, "getUser" | "updateUser" | "signOut">,
   password: string,
   confirmPassword: string,
 ): Promise<void> {
@@ -82,6 +88,11 @@ export async function updateRecoveredPassword(
   const { error } = await authClient.updateUser({ password })
   if (error) {
     throw new Error(formatRecoveryError(error.message))
+  }
+
+  // Clear the temporary recovery session so the user can sign in cleanly on /login
+  if (authClient.signOut) {
+    await authClient.signOut()
   }
 }
 
@@ -128,10 +139,14 @@ export function resolveAuthCallbackAction(params: {
 
   if (params.tokenHash && params.type && ALLOWED_AUTH_OTP_TYPES.has(params.type as EmailOtpType)) {
     const otpType = params.type as EmailOtpType
-    const targetPath =
-      otpType === "recovery" && !params.next
-        ? "/update-password"
-        : safeNext
+    let targetPath = safeNext
+    if (!params.next) {
+      if (otpType === "recovery") {
+        targetPath = "/update-password"
+      } else if (otpType === "signup" || otpType === "email") {
+        targetPath = "/login?confirmed=1"
+      }
+    }
     return {
       kind: "verify_otp",
       tokenHash: params.tokenHash,

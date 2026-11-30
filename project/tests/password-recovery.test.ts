@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import {
   buildRecoveryRedirectUrl,
+  buildSignupRedirectUrl,
   requestPasswordResetEmail,
   resolveAuthCallbackAction,
   updateRecoveredPassword,
@@ -8,16 +9,21 @@ import {
 } from "@/lib/supabase/password-recovery"
 
 async function runTests() {
-  console.log("=== STARTING PASSWORD RECOVERY LINK & CALLBACK TESTS ===")
+  console.log("=== STARTING AUTH RECOVERY & SIGNUP CONFIRMATION TESTS ===")
 
-  // 1. Recovery redirect URL & email request
+  // 1. Recovery & signup redirect URLs
   assert.equal(
     buildRecoveryRedirectUrl("https://adaptiq.example.com/"),
     "https://adaptiq.example.com/auth/callback?next=/update-password",
   )
+  assert.equal(
+    buildSignupRedirectUrl("https://adaptiq.example.com/"),
+    "https://adaptiq.example.com/auth/callback?next=%2Flogin%3Fconfirmed%3D1",
+  )
 
   let capturedEmail: string | null = null
   let capturedRedirectTo: string | undefined
+  let signOutCalled = false
 
   const mockClient: RecoveryAuthClient = {
     async resetPasswordForEmail(email, options) {
@@ -30,6 +36,10 @@ async function runTests() {
     },
     async updateUser({ password }) {
       assert.equal(password, "NewStrongPass9!")
+      return { error: null }
+    },
+    async signOut() {
+      signOutCalled = true
       return { error: null }
     },
   }
@@ -49,9 +59,9 @@ async function runTests() {
     capturedRedirectTo,
     "https://adaptiq.example.com/auth/callback?next=/update-password",
   )
-  console.log("✓ Recovery email request & redirectTo verified")
+  console.log("✓ Recovery & signup redirect URLs and reset request verified")
 
-  // 2. Auth callback routing (PKCE code, OTP token_hash, otp_expired, open redirect)
+  // 2. Auth callback routing (recovery PKCE, recovery OTP, signup confirmation, expired/invalid, open redirect)
   assert.deepEqual(
     resolveAuthCallbackAction({
       code: "pkce-code-123",
@@ -66,6 +76,18 @@ async function runTests() {
 
   assert.deepEqual(
     resolveAuthCallbackAction({
+      code: "signup-code-123",
+      tokenHash: null,
+      type: null,
+      next: "/login?confirmed=1",
+      error: null,
+      errorCode: null,
+    }),
+    { kind: "exchange_code", code: "signup-code-123", targetPath: "/login?confirmed=1" },
+  )
+
+  assert.deepEqual(
+    resolveAuthCallbackAction({
       code: null,
       tokenHash: "hash-abc",
       type: "recovery",
@@ -74,6 +96,18 @@ async function runTests() {
       errorCode: null,
     }),
     { kind: "verify_otp", tokenHash: "hash-abc", otpType: "recovery", targetPath: "/update-password" },
+  )
+
+  assert.deepEqual(
+    resolveAuthCallbackAction({
+      code: null,
+      tokenHash: "signup-hash",
+      type: "signup",
+      next: null,
+      error: null,
+      errorCode: null,
+    }),
+    { kind: "verify_otp", tokenHash: "signup-hash", otpType: "signup", targetPath: "/login?confirmed=1" },
   )
 
   assert.deepEqual(
@@ -123,9 +157,9 @@ async function runTests() {
     }),
     { kind: "redirect_error", targetPath: "/login?error=invalid_auth_callback" },
   )
-  console.log("✓ Auth callback routing, recovery target, and open-redirect protection verified")
+  console.log("✓ Auth callback routing for recovery, signup confirmation, expired links, and open-redirect protection verified")
 
-  // 3. Password update validation & recovery session requirement
+  // 3. Password update validation, session guard, and signOut before /login redirect
   await assert.rejects(
     () => updateRecoveredPassword(mockClient, "short", "short"),
     /at least 8 characters/i,
@@ -135,7 +169,7 @@ async function runTests() {
     /don’t match/i,
   )
 
-  const noSessionClient: Pick<RecoveryAuthClient, "getUser" | "updateUser"> = {
+  const noSessionClient: Pick<RecoveryAuthClient, "getUser" | "updateUser" | "signOut"> = {
     async getUser() {
       return { data: { user: null }, error: null }
     },
@@ -149,12 +183,13 @@ async function runTests() {
   )
 
   await updateRecoveredPassword(mockClient, "NewStrongPass9!", "NewStrongPass9!")
-  console.log("✓ Password update and recovery session guard verified")
+  assert.equal(signOutCalled, true)
+  console.log("✓ Password update, recovery session guard, and post-update signOut verified")
 
-  console.log("=== ALL PASSWORD RECOVERY LINK & CALLBACK TESTS PASSED ===")
+  console.log("=== ALL AUTH RECOVERY & SIGNUP CONFIRMATION TESTS PASSED ===")
 }
 
 void runTests().catch((error) => {
-  console.error("Password recovery tests failed:", error)
+  console.error("Auth recovery & signup tests failed:", error)
   process.exit(1)
 })

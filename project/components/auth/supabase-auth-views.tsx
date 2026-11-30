@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
+import { ArrowRight, Check } from "lucide-react"
 import {
   ForgotPasswordForm,
   LoginForm,
@@ -13,6 +14,7 @@ import {
 import { AuthCard } from "@/components/auth/auth-layout"
 import { createClient } from "@/lib/supabase/client"
 import {
+  buildSignupRedirectUrl,
   requestPasswordResetEmail,
   updateRecoveredPassword,
 } from "@/lib/supabase/password-recovery"
@@ -42,6 +44,8 @@ function LoginFormWithParams() {
   const searchParams = useSearchParams()
   const nextPath = sanitizeInternalRedirectPath(searchParams.get("next"), "/dashboard")
   const callbackError = searchParams.get("error")
+  const statusMessage = searchParams.get("message")
+  const emailConfirmed = searchParams.get("confirmed") === "1"
 
   async function handleLogin(values: AuthValues) {
     const email = asTrimmedString(values.email)
@@ -62,8 +66,21 @@ function LoginFormWithParams() {
     router.refresh()
   }
 
+  const successBanner =
+    statusMessage === "password_updated"
+      ? "Your password has been updated. Sign in with your new password."
+      : emailConfirmed
+        ? "Email confirmed! You can now sign in with your account."
+        : null
+
   return (
     <>
+      {successBanner && (
+        <p className="auth-feedback success" role="status" aria-live="polite" style={{ marginBottom: "12px" }}>
+          <Check aria-hidden="true" />
+          {successBanner}
+        </p>
+      )}
       {callbackError && (
         <p className="auth-feedback error" role="status" aria-live="polite" style={{ marginBottom: "12px" }}>
           {callbackError === "otp_expired"
@@ -88,6 +105,7 @@ export function SupabaseLoginForm() {
 
 export function SupabaseSignupForm() {
   const router = useRouter()
+  const [confirmationEmail, setConfirmationEmail] = useState<string | null>(null)
 
   async function handleSignup(values: AuthValues) {
     const displayName = asTrimmedString(values.name)
@@ -113,7 +131,7 @@ export function SupabaseSignupForm() {
     }
 
     const supabase = createClient()
-    const emailRedirectTo = `${window.location.origin}/auth/callback`
+    const emailRedirectTo = buildSignupRedirectUrl(window.location.origin)
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
@@ -127,13 +145,62 @@ export function SupabaseSignupForm() {
     })
 
     if (error) {
+      const lower = error.message.toLowerCase()
+      if (lower.includes("already registered") || lower.includes("already exists")) {
+        throw new Error(
+          "An account with this email already exists. Please sign in or reset your password.",
+        )
+      }
       throw new Error(error.message)
     }
 
-    if (data.session) {
+    // Supabase returns an empty identities array when email enumeration protection is on for an existing email
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new Error(
+        "An account with this email already exists. Please sign in or reset your password.",
+      )
+    }
+
+    if (data.session && data.user?.email_confirmed_at) {
       router.replace("/dashboard")
       router.refresh()
+      return
     }
+
+    setConfirmationEmail(email)
+  }
+
+  if (confirmationEmail) {
+    return (
+      <AuthCard
+        eyebrow="VERIFY YOUR EMAIL"
+        title="Check your inbox"
+        description={`We sent a confirmation link to ${confirmationEmail}.`}
+        size="wide"
+      >
+        <p className="auth-feedback success" role="status" aria-live="polite">
+          <Check aria-hidden="true" />
+          Account created! Check your email to confirm your address.
+        </p>
+        <p className="auth-card-description" style={{ marginTop: "14px", marginBottom: "20px" }}>
+          You must confirm your email address using the link in your inbox before signing in to your AdaptIQ account.
+        </p>
+        <Link href="/login" className="auth-submit" style={{ textDecoration: "none" }}>
+          Go to sign in <ArrowRight aria-hidden="true" />
+        </Link>
+        <div className="auth-switch">
+          Need to use a different email?{" "}
+          <button
+            type="button"
+            className="auth-text-link"
+            style={{ background: "none", border: 0, padding: 0, cursor: "pointer" }}
+            onClick={() => setConfirmationEmail(null)}
+          >
+            Back to signup
+          </button>
+        </div>
+      </AuthCard>
+    )
   }
 
   return <SignupForm onSubmit={handleSignup} />
@@ -179,17 +246,28 @@ export function SupabaseUpdatePasswordForm() {
     let active = true
     const supabase = createClient()
 
-    supabase.auth.getUser().then(({ data, error }) => {
-      if (!active) return
-      setSessionState(!error && data.user ? "ready" : "missing")
-    })
-
     const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return
-      if (event === "PASSWORD_RECOVERY" || session?.user) {
+      if (event === "PASSWORD_RECOVERY" || event === "SIGNED_IN" || session?.user) {
         setSessionState("ready")
       }
     })
+
+    const hasHashTokens =
+      typeof window !== "undefined" &&
+      (window.location.hash.includes("access_token=") || window.location.hash.includes("type=recovery"))
+
+    async function checkSession() {
+      // Allow browser client a tick to parse hash tokens if present
+      if (hasHashTokens) {
+        await new Promise((resolve) => setTimeout(resolve, 150))
+      }
+      const { data, error } = await supabase.auth.getUser()
+      if (!active) return
+      setSessionState(!error && data.user ? "ready" : "missing")
+    }
+
+    void checkSession()
 
     return () => {
       active = false
@@ -204,8 +282,22 @@ export function SupabaseUpdatePasswordForm() {
     const supabase = createClient()
     await updateRecoveredPassword(supabase.auth, password, confirmPassword)
 
-    router.replace("/dashboard")
+    router.replace("/login?message=password_updated")
     router.refresh()
+  }
+
+  if (sessionState === "checking") {
+    return (
+      <AuthCard
+        eyebrow="SECURE YOUR ACCOUNT"
+        title="Verifying reset session"
+        description="Please wait while we verify your password recovery link."
+      >
+        <p className="auth-feedback" role="status" aria-live="polite">
+          Checking your recovery session…
+        </p>
+      </AuthCard>
+    )
   }
 
   if (sessionState === "missing") {
