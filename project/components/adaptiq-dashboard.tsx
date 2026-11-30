@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Atom, Bell, BrainCircuit,
   CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
@@ -41,19 +42,22 @@ import {
   type ProgressChartPoint,
 } from "@/lib/progress-analytics"
 import {
-  loadAssessmentAttempts,
-  saveAssessmentAttempts,
-  clearAssessmentAttempts,
   type AssessmentStorageError,
 } from "@/lib/assessment-storage"
+import {
+  clearAssessmentHistoryOnServer,
+  hydrateAndMigrateUserLearningState,
+  persistAssessmentAttemptsToServer,
+  persistUserPreferencesToServer,
+  signOutAuthenticatedUser,
+  type ClientAuthUser,
+} from "@/lib/client/user-learning-persistence"
 import {
   DEFAULT_USER_PREFERENCES,
   DAILY_STUDY_GOAL_OPTIONS,
   type UserPreferences,
 } from "@/lib/user-preferences"
 import {
-  loadUserPreferences,
-  saveUserPreferences,
   type UserPreferencesStorageError,
 } from "@/lib/user-preferences-storage"
 import type { DailyGoalMinutes } from "@/lib/adaptive-study-plan"
@@ -123,12 +127,12 @@ function Logo() {
   )
 }
 
-function Sidebar({ active, onChange, open, onClose, displayName }: { active: Section; onChange: (value: Section) => void; open: boolean; onClose: () => void; displayName: string }) {
+function Sidebar({ active, onChange, open, onClose, displayName, userEmail }: { active: Section; onChange: (value: Section) => void; open: boolean; onClose: () => void; displayName: string; userEmail?: string | null }) {
   return <><button aria-label="Close navigation" className={`mobile-scrim ${open ? "is-open" : ""}`} onClick={onClose}/><aside className={`sidebar ${open ? "sidebar-open" : ""}`}>
     <div className="sidebar-top"><Logo/><button className="icon-btn sidebar-close" aria-label="Close menu" onClick={onClose}><X/></button></div>
     <div className="workspace-label">LEARNING SPACE</div>
     <nav className="nav-list" aria-label="Main navigation">{navItems.map(({id, label, icon: Icon}) => <button key={id} onClick={() => { onChange(id); onClose() }} className={`nav-item ${active === id ? "active" : ""}`} aria-current={active === id ? "page" : undefined}><Icon/><span>{label}</span>{id === "assessments" && <span className="nav-count">2</span>}</button>)}</nav>
-    <div className="sidebar-bottom"><div className="upgrade-card"><div className="upgrade-orb"><Sparkles/></div><strong>Your next insight is close</strong><p>Complete one more assessment to sharpen your Cognitive Fingerprint.</p><button onClick={() => onChange("assessments")}>Explore assessments <ArrowRight/></button></div><button className="help-link"><CircleHelp/> Help center <ArrowUpRight/></button><div className="sidebar-profile"><div className="avatar avatar-small">{nameInitials(displayName)}</div><div className="profile-mini"><b>{displayName}</b><span>Student account</span></div><MoreHorizontal className="muted-icon"/></div></div>
+    <div className="sidebar-bottom"><div className="upgrade-card"><div className="upgrade-orb"><Sparkles/></div><strong>Your next insight is close</strong><p>Complete one more assessment to sharpen your Cognitive Fingerprint.</p><button onClick={() => onChange("assessments")}>Explore assessments <ArrowRight/></button></div><button className="help-link"><CircleHelp/> Help center <ArrowUpRight/></button><div className="sidebar-profile"><div className="avatar avatar-small">{nameInitials(displayName)}</div><div className="profile-mini"><b>{displayName}</b><span>{userEmail ?? "Student account"}</span></div><MoreHorizontal className="muted-icon"/></div></div>
   </aside></>
 }
 
@@ -2179,12 +2183,18 @@ function SettingsPage({
   attemptCount = 0,
   onClearData,
   prefSaveError,
+  userEmail,
+  onLogout,
+  loggingOut = false,
 }: {
   preferences: UserPreferences
   onUpdatePreferences: (patch: Partial<UserPreferences>) => void
   attemptCount?: number
   onClearData?: () => void
   prefSaveError?: UserPreferencesStorageError | null
+  userEmail?: string | null
+  onLogout?: () => void
+  loggingOut?: boolean
 }) {
   const [editingName, setEditingName] = useState(false)
   const [nameInput, setNameInput] = useState(preferences.displayName)
@@ -2226,15 +2236,22 @@ function SettingsPage({
           <section className="panel settings-panel">
             <div className="settings-panel-title">
               <div><div className="eyebrow">YOUR PROFILE</div><h3>Personal information</h3></div>
-              {!editingName && (
-                <button className="button button-secondary" onClick={() => { setNameInput(preferences.displayName); setNameError(null); setEditingName(true) }}>
-                  Edit name
-                </button>
-              )}
+              <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                {!editingName && (
+                  <button className="button button-secondary" onClick={() => { setNameInput(preferences.displayName); setNameError(null); setEditingName(true) }}>
+                    Edit name
+                  </button>
+                )}
+                {onLogout && (
+                  <button className="button button-secondary" onClick={onLogout} disabled={loggingOut}>
+                    <LogOut style={{ width: 14, height: 14 }}/> {loggingOut ? "Signing out..." : "Sign out"}
+                  </button>
+                )}
+              </div>
             </div>
             <div className="settings-profile">
               <div className="avatar avatar-large">{nameInitials(preferences.displayName)}</div>
-              <div><h4>{preferences.displayName}</h4><span>Student account · AdaptIQ Learning</span></div>
+              <div><h4>{preferences.displayName}</h4><span>{userEmail ?? "Student account · AdaptIQ Learning"}</span></div>
             </div>
             {editingName ? (
               <div className="settings-fields">
@@ -2260,6 +2277,7 @@ function SettingsPage({
             ) : (
               <div className="settings-fields">
                 <label>Display name<span>{preferences.displayName}</span></label>
+                {userEmail && <label>Account email<span>{userEmail}</span></label>}
               </div>
             )}
           </section>
@@ -2288,11 +2306,11 @@ function SettingsPage({
           {/* Assessment history */}
           <section className="panel settings-panel">
             <div className="eyebrow">ASSESSMENT HISTORY STORAGE</div>
-            <h3>Local browser storage</h3>
+            <h3>Account storage</h3>
             <div className="preference-row">
               <div>
                 <b>Stored assessment sessions</b>
-                <span>{attemptCount} completed attempt{attemptCount !== 1 ? "s" : ""} saved in browser localStorage.</span>
+                <span>{attemptCount} completed attempt{attemptCount !== 1 ? "s" : ""} saved to your AdaptIQ account.</span>
               </div>
               {onClearData && (
                 <button className="button button-secondary" onClick={onClearData} disabled={attemptCount === 0}>
@@ -2331,7 +2349,8 @@ function SettingsPage({
   )
 }
 
-export default function AdaptIQDashboard() {
+export default function AdaptIQDashboard({ initialUser }: { initialUser?: ClientAuthUser }) {
+  const router = useRouter()
   const [active, setActive] = useState<Section>("overview")
   const [menuOpen, setMenuOpen] = useState(false)
   const [resultNotice, setResultNotice] = useState(false)
@@ -2345,113 +2364,139 @@ export default function AdaptIQDashboard() {
   const [userPreferences, setUserPreferences] = useState<UserPreferences>({ ...DEFAULT_USER_PREFERENCES })
   const [prefHydrated, setPrefHydrated] = useState(false)
   const [prefSaveError, setPrefSaveError] = useState<UserPreferencesStorageError | null>(null)
-  const hasPrefHydratedRef = useRef(false)
-  const lastSavedPrefKeyRef = useRef<string | null>(null)
 
+  // Auth state
+  const [authUser, setAuthUser] = useState<ClientAuthUser | null>(initialUser ?? null)
+  const [loggingOut, setLoggingOut] = useState(false)
+
+  // Deduplication refs for server persistence
   const hasHydratedRef = useRef(false)
   const lastSavedFingerprintRef = useRef<string | null>(null)
+  const lastSavedPrefKeyRef = useRef<string | null>(null)
+  const savingAttemptsRef = useRef(false)
+  const savingPrefsRef = useRef(false)
 
-  // 1. Initial hydration from storage (runs once after mount in browser)
+  // 1. Initial hydration from Supabase (runs once after mount in browser)
   useEffect(() => {
     if (hasHydratedRef.current) return
     hasHydratedRef.current = true
 
-    const result = loadAssessmentAttempts()
-    if (result.ok) {
-      if (result.status === "loaded" && result.attempts.length > 0) {
-        setSessionAttempts(result.attempts)
-        lastSavedFingerprintRef.current = result.attempts
+    let cancelled = false
+
+    async function hydrate() {
+      const result = await hydrateAndMigrateUserLearningState(initialUser?.id)
+      if (cancelled) return
+
+      if (result.ok) {
+        setSessionAttempts(result.data.attempts)
+        setUserPreferences(result.data.preferences)
+        setAuthUser(result.data.user)
+        lastSavedFingerprintRef.current = result.data.attempts
           .map((a) => `${a.id}:${a.completedAt}`)
           .join(",")
+        lastSavedPrefKeyRef.current = JSON.stringify(result.data.preferences)
+        if (result.data.migratedLocalData) {
+          setStorageNotice("Your local learning data has been migrated to your account.")
+        }
       } else {
-        lastSavedFingerprintRef.current = ""
+        setStorageError({
+          code: "HYDRATION_FAILED" as AssessmentStorageError["code"],
+          message: result.message,
+        } as AssessmentStorageError)
       }
-    } else {
-      setStorageError(result.error)
-      // Do not set lastSavedFingerprintRef to empty so auto-save won't overwrite corrupt data
+      setStorageHydrated(true)
+      setPrefHydrated(true)
     }
-    setStorageHydrated(true)
-  }, [])
 
-  // 1b. User preferences hydration (runs once after mount, independent of assessments)
+    hydrate()
+    return () => { cancelled = true }
+  }, [initialUser?.id])
+
+  // 2. Auto-save assessment attempts to server when they change
   useEffect(() => {
-    if (hasPrefHydratedRef.current) return
-    hasPrefHydratedRef.current = true
-
-    const result = loadUserPreferences()
-    if (result.ok) {
-      setUserPreferences(result.preferences)
-      lastSavedPrefKeyRef.current = JSON.stringify(result.preferences)
-    } else {
-      // Load failed (corrupt / unsupported). Keep the in-memory default.
-      // Do NOT overwrite corrupt storage automatically.
-      setPrefSaveError(result.error)
-      lastSavedPrefKeyRef.current = null // signals: don't auto-save over corrupt data
-    }
-    setPrefHydrated(true)
-  }, [])
-
-  // 2. Automatic saving whenever sessionAttempts changes after hydration
-  useEffect(() => {
-    if (!hasHydratedRef.current || !storageHydrated) return
-
-    // Never overwrite corrupt/unsupported data with an empty array if initial load failed
+    if (!storageHydrated) return
     if (storageError && sessionAttempts.length === 0) return
 
     const fingerprint = sessionAttempts
       .map((a) => `${a.id}:${a.completedAt}`)
       .join(",")
 
-    // Avoid unnecessary writes if nothing has changed or if it matches what was loaded
     if (lastSavedFingerprintRef.current === fingerprint) return
+    if (savingAttemptsRef.current) return
 
-    const saveRes = saveAssessmentAttempts(sessionAttempts)
-    if (saveRes.ok) {
-      lastSavedFingerprintRef.current = fingerprint
-      setSaveError(null)
-    } else {
-      setSaveError(saveRes.error)
-    }
+    const timer = setTimeout(async () => {
+      savingAttemptsRef.current = true
+      const result = await persistAssessmentAttemptsToServer(sessionAttempts)
+      savingAttemptsRef.current = false
+      if (result.ok) {
+        lastSavedFingerprintRef.current = fingerprint
+        setSaveError(null)
+      } else {
+        setSaveError({
+          code: "PERSIST_FAILED" as AssessmentStorageError["code"],
+          message: result.message,
+        } as AssessmentStorageError)
+      }
+    }, 500) // debounce 500ms
+
+    return () => clearTimeout(timer)
   }, [sessionAttempts, storageHydrated, storageError])
 
-  // 2b. Auto-save user preferences whenever they change after hydration
+  // 2b. Auto-save user preferences to server when they change
   useEffect(() => {
     if (!prefHydrated) return
-    // If initial load failed and we haven't been given a valid save key, don't auto-save
-    // the defaults over what might be corrupt-but-recoverable storage content.
     if (lastSavedPrefKeyRef.current === null) return
 
     const key = JSON.stringify(userPreferences)
     if (lastSavedPrefKeyRef.current === key) return
+    if (savingPrefsRef.current) return
 
-    const result = saveUserPreferences(userPreferences)
-    if (result.ok) {
-      lastSavedPrefKeyRef.current = key
-      setPrefSaveError(null)
-    } else {
-      setPrefSaveError(result.error)
-    }
+    const timer = setTimeout(async () => {
+      savingPrefsRef.current = true
+      const result = await persistUserPreferencesToServer(userPreferences)
+      savingPrefsRef.current = false
+      if (result.ok) {
+        lastSavedPrefKeyRef.current = key
+        setPrefSaveError(null)
+      } else {
+        setPrefSaveError({
+          code: "write-failed",
+          message: result.message,
+        })
+      }
+    }, 500) // debounce 500ms
+
+    return () => clearTimeout(timer)
   }, [userPreferences, prefHydrated])
 
   /**
    * Apply a partial preferences update immediately (optimistic UI).
-   * The auto-save effect above will persist it.
+   * The auto-save effect above will persist it to the server.
    */
   const handleUpdatePreferences = (patch: Partial<UserPreferences>) => {
     setUserPreferences(prev => ({ ...prev, ...patch }))
   }
 
-  const handleClearHistory = () => {
-    const clearRes = clearAssessmentAttempts()
-    if (clearRes.ok) {
+  const handleClearHistory = async () => {
+    const result = await clearAssessmentHistoryOnServer()
+    if (result.ok) {
       lastSavedFingerprintRef.current = ""
       setSessionAttempts([])
       setStorageError(null)
       setSaveError(null)
-      setStorageNotice("Assessment history has been cleared from local storage.")
+      setStorageNotice("Assessment history has been cleared.")
     } else {
-      setStorageError(clearRes.error)
+      setStorageError({
+        code: "CLEAR_FAILED" as AssessmentStorageError["code"],
+        message: result.message,
+      } as AssessmentStorageError)
     }
+  }
+
+  const handleLogout = async () => {
+    setLoggingOut(true)
+    await signOutAuthenticatedUser()
+    router.replace("/login")
   }
 
   const handleNavigate = (target: string) => {
@@ -2505,7 +2550,7 @@ export default function AdaptIQDashboard() {
 
   return (
     <div className="app-shell">
-      <Sidebar active={active} onChange={handleNavigate} open={menuOpen} onClose={() => setMenuOpen(false)} displayName={userPreferences.displayName}/>
+      <Sidebar active={active} onChange={handleNavigate} open={menuOpen} onClose={() => setMenuOpen(false)} displayName={userPreferences.displayName} userEmail={authUser?.email}/>
       <div className="main-column">
         <Header title={title} eyebrow={eyebrow} onMenu={() => setMenuOpen(true)} displayName={userPreferences.displayName}/>
         <main className="main-content" key={active}>
@@ -2564,6 +2609,9 @@ export default function AdaptIQDashboard() {
                   attemptCount={sessionAttempts.length}
                   onClearData={handleClearHistory}
                   prefSaveError={prefSaveError}
+                  userEmail={authUser?.email}
+                  onLogout={handleLogout}
+                  loggingOut={loggingOut}
                 />
               )}
             </>
