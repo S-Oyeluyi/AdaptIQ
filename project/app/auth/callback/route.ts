@@ -1,6 +1,9 @@
 import { createServerClient } from "@supabase/ssr"
 import { NextResponse, type NextRequest } from "next/server"
-import { resolveAuthCallbackAction } from "@/lib/supabase/password-recovery"
+import {
+  executeAuthCallback,
+  resolveAuthCallbackAction,
+} from "@/lib/supabase/password-recovery"
 
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = request.nextUrl
@@ -36,41 +39,19 @@ export async function GET(request: NextRequest) {
     },
   )
 
-  const redirectError = (targetPath: string) => NextResponse.redirect(`${origin}${targetPath}`)
-
-  if (action.kind === "exchange_code") {
-    const { error } = await supabase.auth.exchangeCodeForSession(action.code)
-    if (error) {
-      return redirectError(
-        action.targetPath === "/update-password"
-          ? "/forgot-password?error=otp_expired"
-          : "/login?error=auth_callback_failed",
-      )
-    }
-
-    if (action.targetPath.startsWith("/login")) {
-      await supabase.auth.signOut()
-    }
-
-    return response
+  function retargetResponse(targetPath: string) {
+    const newResponse = NextResponse.redirect(`${origin}${targetPath}`)
+    response.cookies.getAll().forEach((cookie) => {
+      newResponse.cookies.set(cookie.name, cookie.value, cookie)
+    })
+    response = newResponse
   }
 
-  const { error } = await supabase.auth.verifyOtp({
-    token_hash: action.tokenHash,
-    type: action.otpType,
+  await executeAuthCallback({
+    action,
+    authClient: supabase.auth,
+    onRetarget: retargetResponse,
   })
-
-  if (error) {
-    return redirectError(
-      action.otpType === "recovery" || action.targetPath === "/update-password"
-        ? "/forgot-password?error=otp_expired"
-        : "/login?error=auth_callback_failed",
-    )
-  }
-
-  if (action.targetPath.startsWith("/login")) {
-    await supabase.auth.signOut()
-  }
 
   return response
 }

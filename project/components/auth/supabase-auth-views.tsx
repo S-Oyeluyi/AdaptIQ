@@ -73,26 +73,29 @@ function LoginFormWithParams() {
         ? "Email confirmed! You can now sign in with your account."
         : null
 
-  return (
+  const banner = (
     <>
       {successBanner && (
-        <p className="auth-feedback success" role="status" aria-live="polite" style={{ marginBottom: "12px" }}>
+        <p className="auth-feedback success" role="status" aria-live="polite" style={{ marginBottom: "16px" }}>
           <Check aria-hidden="true" />
-          {successBanner}
+          <span>{successBanner}</span>
         </p>
       )}
       {callbackError && (
-        <p className="auth-feedback error" role="status" aria-live="polite" style={{ marginBottom: "12px" }}>
-          {callbackError === "otp_expired"
-            ? "That authentication link has expired. Please sign in or request a new link."
-            : callbackError === "auth_callback_failed"
-              ? "We couldn’t verify that authentication link. Please sign in or request a new link."
-              : "The authentication link was invalid or incomplete. Please try again."}
+        <p className="auth-feedback error" role="status" aria-live="polite" style={{ marginBottom: "16px" }}>
+          <span>
+            {callbackError === "otp_expired"
+              ? "That authentication link has expired. Please sign in or request a new link."
+              : callbackError === "auth_callback_failed"
+                ? "We couldn’t verify that authentication link. Please sign in or request a new link."
+                : "The authentication link was invalid or incomplete. Please try again."}
+          </span>
         </p>
       )}
-      <LoginForm onSubmit={handleLogin} />
     </>
   )
+
+  return <LoginForm onSubmit={handleLogin} banner={(successBanner || callbackError) ? banner : undefined} />
 }
 
 export function SupabaseLoginForm() {
@@ -216,18 +219,17 @@ function ForgotPasswordWithParams() {
     await requestPasswordResetEmail(supabase.auth, email, window.location.origin)
   }
 
-  return (
-    <>
-      {callbackError && (
-        <p className="auth-feedback error" role="status" aria-live="polite" style={{ marginBottom: "12px" }}>
-          {callbackError === "otp_expired"
-            ? "Your password reset link has expired or was already used. Request a new reset link below."
-            : "We couldn’t verify your password reset link. Please request a new reset link below."}
-        </p>
-      )}
-      <ForgotPasswordForm onSubmit={handleForgotPassword} />
-    </>
-  )
+  const banner = callbackError ? (
+    <p className="auth-feedback error" role="status" aria-live="polite" style={{ marginBottom: "16px" }}>
+      <span>
+        {callbackError === "otp_expired"
+          ? "Your password reset link has expired or was already used. Request a new reset link below."
+          : "We couldn’t verify your password reset link. Please request a new reset link below."}
+      </span>
+    </p>
+  ) : undefined
+
+  return <ForgotPasswordForm onSubmit={handleForgotPassword} banner={banner} />
 }
 
 export function SupabaseForgotPasswordForm() {

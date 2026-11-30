@@ -1,12 +1,18 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
 import {
   buildRecoveryRedirectUrl,
   buildSignupRedirectUrl,
+  executeAuthCallback,
+  isRecentEmailConfirmation,
   requestPasswordResetEmail,
   resolveAuthCallbackAction,
   updateRecoveredPassword,
+  type AuthCallbackClient,
   type RecoveryAuthClient,
 } from "@/lib/supabase/password-recovery"
+import { sanitizeInternalRedirectPath } from "@/lib/supabase/redirects"
 
 async function runTests() {
   console.log("=== STARTING AUTH RECOVERY & SIGNUP CONFIRMATION TESTS ===")
@@ -18,7 +24,7 @@ async function runTests() {
   )
   assert.equal(
     buildSignupRedirectUrl("https://adaptiq.example.com/"),
-    "https://adaptiq.example.com/auth/callback?next=%2Flogin%3Fconfirmed%3D1",
+    "https://adaptiq.example.com/auth/callback",
   )
 
   let capturedEmail: string | null = null
@@ -185,6 +191,138 @@ async function runTests() {
   await updateRecoveredPassword(mockClient, "NewStrongPass9!", "NewStrongPass9!")
   assert.equal(signOutCalled, true)
   console.log("✓ Password update, recovery session guard, and post-update signOut verified")
+
+  // 4. Redirect sanitization regression checks
+  assert.equal(sanitizeInternalRedirectPath("/login?confirmed=1"), "/login?confirmed=1")
+  assert.equal(sanitizeInternalRedirectPath("//evil.com"), "/dashboard")
+  assert.equal(sanitizeInternalRedirectPath("https://evil.com/steal"), "/dashboard")
+  assert.equal(sanitizeInternalRedirectPath("/\\evil.com"), "/dashboard")
+  console.log("✓ Redirect sanitization verified")
+
+  // 5. Auth callback execution: signup confirmation, failed exchange, and cookie propagation
+  const fixedNow = new Date("2026-11-30T16:00:00.000Z").getTime()
+  assert.equal(isRecentEmailConfirmation("2026-11-30T15:58:00.000Z", fixedNow), true)
+  assert.equal(isRecentEmailConfirmation("2026-11-30T15:00:00.000Z", fixedNow), false)
+  assert.equal(isRecentEmailConfirmation(null, fixedNow), false)
+
+  // 5a. Successful signup confirmation (PKCE code without ?next=, recent email_confirmed_at)
+  let currentPath = "/dashboard"
+  const cookieJar = new Map<string, string>()
+  let callbackSignOutCount = 0
+
+  const retarget = (nextPath: string) => {
+    // Simulates retargetResponse copying cookies from old response to new response
+    const snapshot = new Map(cookieJar)
+    cookieJar.clear()
+    snapshot.forEach((v, k) => cookieJar.set(k, v))
+    currentPath = nextPath
+  }
+
+  const signupCallbackClient: AuthCallbackClient = {
+    async exchangeCodeForSession(code) {
+      assert.equal(code, "signup-pkce-code")
+      cookieJar.set("sb-access-token", "session-jwt")
+      return { error: null }
+    },
+    async verifyOtp() {
+      return { error: null }
+    },
+    async getUser() {
+      return {
+        data: {
+          user: {
+            id: "user-signup-1",
+            email_confirmed_at: "2026-11-30T15:59:30.000Z",
+          },
+        },
+        error: null,
+      }
+    },
+    async signOut() {
+      callbackSignOutCount += 1
+      cookieJar.set("sb-access-token", "")
+      return { error: null }
+    },
+  }
+
+  const signupResult = await executeAuthCallback({
+    action: resolveAuthCallbackAction({
+      code: "signup-pkce-code",
+      tokenHash: null,
+      type: null,
+      next: null,
+      error: null,
+      errorCode: null,
+    }),
+    authClient: signupCallbackClient,
+    onRetarget: retarget,
+    nowMs: fixedNow,
+  })
+  assert.deepEqual(signupResult, { targetPath: "/login?confirmed=1", ok: true })
+  assert.equal(currentPath, "/login?confirmed=1")
+  assert.equal(callbackSignOutCount, 1)
+  assert.equal(cookieJar.get("sb-access-token"), "")
+
+  // 5b. Failed code exchange preserves cookies and redirects to /login?error=auth_callback_failed
+  currentPath = "/dashboard"
+  cookieJar.clear()
+  const failedExchangeClient: AuthCallbackClient = {
+    async exchangeCodeForSession() {
+      cookieJar.set("sb-code-verifier", "cleared")
+      return { error: { message: "invalid flow state" } }
+    },
+    async verifyOtp() {
+      return { error: null }
+    },
+    async getUser() {
+      return { data: { user: null }, error: null }
+    },
+    async signOut() {
+      return { error: null }
+    },
+  }
+
+  const failedResult = await executeAuthCallback({
+    action: resolveAuthCallbackAction({
+      code: "bad-code",
+      tokenHash: null,
+      type: null,
+      next: null,
+      error: null,
+      errorCode: null,
+    }),
+    authClient: failedExchangeClient,
+    onRetarget: retarget,
+    nowMs: fixedNow,
+  })
+  assert.deepEqual(failedResult, { targetPath: "/login?error=auth_callback_failed", ok: false })
+  assert.equal(currentPath, "/login?error=auth_callback_failed")
+  assert.equal(cookieJar.get("sb-code-verifier"), "cleared")
+  console.log("✓ Callback execution, signup confirmation, failed code exchange, and cookie propagation verified")
+
+  // 6. Login & Forgot-Password error banner layout regression checks
+  const authFormsSource = fs.readFileSync(
+    path.resolve(process.cwd(), "components/auth/auth-forms.tsx"),
+    "utf8",
+  )
+  assert.match(authFormsSource, /export function LoginForm\(\{\s*onSubmit,\s*banner\s*\}/)
+  assert.match(authFormsSource, /export function ForgotPasswordForm\(\{\s*onSubmit,\s*banner\s*\}/)
+  assert.match(authFormsSource, /<AuthCard[^>]*>[\s\S]*?\{banner\}[\s\S]*?<form className="auth-form"/)
+
+  const supabaseViewsSource = fs.readFileSync(
+    path.resolve(process.cwd(), "components/auth/supabase-auth-views.tsx"),
+    "utf8",
+  )
+  assert.match(supabaseViewsSource, /<LoginForm onSubmit=\{handleLogin\} banner=\{/)
+  assert.match(supabaseViewsSource, /<ForgotPasswordForm onSubmit=\{handleForgotPassword\} banner=\{banner\}/)
+
+  const globalsCssSource = fs.readFileSync(
+    path.resolve(process.cwd(), "app/globals.css"),
+    "utf8",
+  )
+  assert.match(globalsCssSource, /\.auth-feedback\s*\{[^}]*width:\s*100%/)
+  assert.match(globalsCssSource, /\.auth-feedback\s*\{[^}]*overflow-wrap:\s*anywhere/)
+  console.log("✓ Login & forgot-password error banner layout inside AuthCard verified")
 
   console.log("=== ALL AUTH RECOVERY & SIGNUP CONFIRMATION TESTS PASSED ===")
 }

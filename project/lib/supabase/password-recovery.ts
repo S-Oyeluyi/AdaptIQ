@@ -30,7 +30,7 @@ export function buildRecoveryRedirectUrl(origin: string): string {
 
 export function buildSignupRedirectUrl(origin: string): string {
   const cleanOrigin = origin.replace(/\/+$/, "")
-  return `${cleanOrigin}/auth/callback?next=${encodeURIComponent("/login?confirmed=1")}`
+  return `${cleanOrigin}/auth/callback`
 }
 
 export function formatRecoveryError(message: string): string {
@@ -100,6 +100,92 @@ export type AuthCallbackAction =
   | { kind: "exchange_code"; code: string; targetPath: string }
   | { kind: "verify_otp"; tokenHash: string; otpType: EmailOtpType; targetPath: string }
   | { kind: "redirect_error"; targetPath: string }
+
+export interface AuthCallbackClient {
+  exchangeCodeForSession(code: string): Promise<{ error: { message: string } | null }>
+  verifyOtp(params: {
+    token_hash: string
+    type: EmailOtpType
+  }): Promise<{ error: { message: string } | null }>
+  getUser(): Promise<{
+    data: { user: { id: string; email_confirmed_at?: string | null } | null }
+    error: { message: string } | null
+  }>
+  signOut(): Promise<{ error: { message: string } | null }>
+}
+
+export function isRecentEmailConfirmation(
+  emailConfirmedAt: string | null | undefined,
+  nowMs: number = Date.now(),
+  windowMs: number = 5 * 60 * 1000,
+): boolean {
+  if (!emailConfirmedAt) return false
+  const confirmedAtMs = new Date(emailConfirmedAt).getTime()
+  if (Number.isNaN(confirmedAtMs)) return false
+  return confirmedAtMs >= nowMs - windowMs && confirmedAtMs <= nowMs + 60 * 1000
+}
+
+export async function executeAuthCallback(params: {
+  action: AuthCallbackAction
+  authClient: AuthCallbackClient
+  onRetarget: (targetPath: string) => void
+  nowMs?: number
+}): Promise<{ targetPath: string; ok: boolean }> {
+  const { action, authClient, onRetarget, nowMs = Date.now() } = params
+
+  if (action.kind === "redirect_error") {
+    return { targetPath: action.targetPath, ok: false }
+  }
+
+  if (action.kind === "exchange_code") {
+    const { error } = await authClient.exchangeCodeForSession(action.code)
+    if (error) {
+      const errorPath =
+        action.targetPath === "/update-password"
+          ? "/forgot-password?error=otp_expired"
+          : "/login?error=auth_callback_failed"
+      onRetarget(errorPath)
+      return { targetPath: errorPath, ok: false }
+    }
+
+    let finalPath = action.targetPath
+    if (finalPath === "/dashboard") {
+      const { data: userData } = await authClient.getUser()
+      if (isRecentEmailConfirmation(userData?.user?.email_confirmed_at, nowMs)) {
+        finalPath = "/login?confirmed=1"
+        onRetarget(finalPath)
+        await authClient.signOut()
+        return { targetPath: finalPath, ok: true }
+      }
+    }
+
+    if (finalPath.startsWith("/login")) {
+      await authClient.signOut()
+    }
+
+    return { targetPath: finalPath, ok: true }
+  }
+
+  const { error } = await authClient.verifyOtp({
+    token_hash: action.tokenHash,
+    type: action.otpType,
+  })
+
+  if (error) {
+    const errorPath =
+      action.otpType === "recovery" || action.targetPath === "/update-password"
+        ? "/forgot-password?error=otp_expired"
+        : "/login?error=auth_callback_failed"
+    onRetarget(errorPath)
+    return { targetPath: errorPath, ok: false }
+  }
+
+  if (action.targetPath.startsWith("/login")) {
+    await authClient.signOut()
+  }
+
+  return { targetPath: action.targetPath, ok: true }
+}
 
 export function resolveAuthCallbackAction(params: {
   code: string | null
