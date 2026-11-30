@@ -8,10 +8,10 @@ import { AuthCard } from "@/components/auth/auth-layout"
 export type AuthValues = Record<string, string | boolean>
 export type AuthSubmitHandler = (values: AuthValues) => void | Promise<void>
 
-type FieldProps = { id: string; label: string; type?: string; placeholder?: string; autoComplete?: string; value: string; onChange: (value: string) => void; icon?: ReactNode; required?: boolean }
+type FieldProps = { id: string; label: string; type?: string; placeholder?: string; autoComplete?: string; inputMode?: "text" | "email" | "numeric"; maxLength?: number; value: string; onChange: (value: string) => void; icon?: ReactNode; required?: boolean }
 
-export function AuthInput({ id, label, type = "text", placeholder, autoComplete, value, onChange, icon, required = true }: FieldProps) {
-  return <div className="auth-field"><label htmlFor={id}>{label}</label><div className="auth-input-wrap">{icon && <span className="auth-input-icon" aria-hidden="true">{icon}</span>}<input id={id} name={id} type={type} placeholder={placeholder} autoComplete={autoComplete} value={value} onChange={(event) => onChange(event.target.value)} required={required} /></div></div>
+export function AuthInput({ id, label, type = "text", placeholder, autoComplete, inputMode, maxLength, value, onChange, icon, required = true }: FieldProps) {
+  return <div className="auth-field"><label htmlFor={id}>{label}</label><div className="auth-input-wrap">{icon && <span className="auth-input-icon" aria-hidden="true">{icon}</span>}<input id={id} name={id} type={type} placeholder={placeholder} autoComplete={autoComplete} inputMode={inputMode} maxLength={maxLength} value={value} onChange={(event) => onChange(event.target.value)} required={required} /></div></div>
 }
 
 export function PasswordInput(props: Omit<FieldProps, "type" | "icon"> & { ariaInvalid?: boolean; ariaDescribedBy?: string }) {
@@ -51,7 +51,7 @@ function useAuthSubmit(onSubmit?: AuthSubmitHandler) {
   return { loading, notice, submit, feedback, clearNotice: () => setNotice(null) }
 }
 
-function PasswordStrength({ password }: { password: string }) {
+export function PasswordStrength({ password }: { password: string }) {
   const checks = [password.length >= 8, /[A-Z]/.test(password) && /[a-z]/.test(password), /\d/.test(password) || /[^A-Za-z0-9]/.test(password)]
   const score = checks.filter(Boolean).length
   const label = score < 2 ? "Add length and variety" : score === 2 ? "Getting stronger" : "Strong password"
