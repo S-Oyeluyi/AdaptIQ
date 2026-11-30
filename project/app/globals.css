@@ -1011,7 +1011,7 @@ button:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid
 .auth-switch > a:hover { color: #a3f1f7; }
 .auth-switch > a svg { width: 12px; height: 12px; }
 .auth-back-to-login { color: #77dce9; text-decoration: none; }
-.auth-feedback { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid; border-radius: 8px; font-size: 10px; line-height: 1.5; }
+.auth-feedback { display: flex; width: 100%; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid; border-radius: 8px; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
 .auth-feedback.success { border-color: #34d39938; background: #34d3990d; color: #83e5bd; }
 .auth-feedback.error, .auth-field-error { border-color: #fb718538; background: #fb71850c; color: #fda4af; }
 .auth-feedback svg { width: 14px; height: 14px; flex: none; }

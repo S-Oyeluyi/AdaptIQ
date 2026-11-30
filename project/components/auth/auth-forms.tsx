@@ -8,10 +8,10 @@ import { AuthCard } from "@/components/auth/auth-layout"
 export type AuthValues = Record<string, string | boolean>
 export type AuthSubmitHandler = (values: AuthValues) => void | Promise<void>
 
-type FieldProps = { id: string; label: string; type?: string; placeholder?: string; autoComplete?: string; value: string; onChange: (value: string) => void; icon?: ReactNode; required?: boolean }
+type FieldProps = { id: string; label: string; type?: string; placeholder?: string; autoComplete?: string; inputMode?: "text" | "email" | "numeric"; maxLength?: number; value: string; onChange: (value: string) => void; icon?: ReactNode; required?: boolean }
 
-export function AuthInput({ id, label, type = "text", placeholder, autoComplete, value, onChange, icon, required = true }: FieldProps) {
-  return <div className="auth-field"><label htmlFor={id}>{label}</label><div className="auth-input-wrap">{icon && <span className="auth-input-icon" aria-hidden="true">{icon}</span>}<input id={id} name={id} type={type} placeholder={placeholder} autoComplete={autoComplete} value={value} onChange={(event) => onChange(event.target.value)} required={required} /></div></div>
+export function AuthInput({ id, label, type = "text", placeholder, autoComplete, inputMode, maxLength, value, onChange, icon, required = true }: FieldProps) {
+  return <div className="auth-field"><label htmlFor={id}>{label}</label><div className="auth-input-wrap">{icon && <span className="auth-input-icon" aria-hidden="true">{icon}</span>}<input id={id} name={id} type={type} placeholder={placeholder} autoComplete={autoComplete} inputMode={inputMode} maxLength={maxLength} value={value} onChange={(event) => onChange(event.target.value)} required={required} /></div></div>
 }
 
 export function PasswordInput(props: Omit<FieldProps, "type" | "icon"> & { ariaInvalid?: boolean; ariaDescribedBy?: string }) {
@@ -37,8 +37,12 @@ function useAuthSubmit(onSubmit?: AuthSubmitHandler) {
     try {
       await onSubmit(values)
       if (successMessage) setNotice({ kind: "success", text: successMessage })
-    } catch {
-      setNotice({ kind: "error", text: "We couldn’t complete that request. Please try again." })
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : "We couldn’t complete that request. Please try again."
+      setNotice({ kind: "error", text: message })
     } finally {
       setLoading(false)
     }
@@ -47,17 +51,18 @@ function useAuthSubmit(onSubmit?: AuthSubmitHandler) {
   return { loading, notice, submit, feedback, clearNotice: () => setNotice(null) }
 }
 
-function PasswordStrength({ password }: { password: string }) {
+export function PasswordStrength({ password }: { password: string }) {
   const checks = [password.length >= 8, /[A-Z]/.test(password) && /[a-z]/.test(password), /\d/.test(password) || /[^A-Za-z0-9]/.test(password)]
   const score = checks.filter(Boolean).length
   const label = score < 2 ? "Add length and variety" : score === 2 ? "Getting stronger" : "Strong password"
   return <div className="auth-strength" aria-live="polite"><div className="auth-strength-bars" aria-label={`Password strength: ${score} of 3`}><span data-active={score >= 1} /><span data-active={score >= 2} /><span data-active={score >= 3} /></div><span>{password ? label : "Use 8+ characters"}</span></div>
 }
 
-export function LoginForm({ onSubmit }: { onSubmit?: AuthSubmitHandler }) {
+export function LoginForm({ onSubmit, banner }: { onSubmit?: AuthSubmitHandler; banner?: ReactNode }) {
   const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [remember, setRemember] = useState(false)
   const form = useAuthSubmit(onSubmit)
   return <AuthCard eyebrow="YOUR LEARNING SPACE" title="Welcome back" description="Sign in to continue your learning journey.">
+    {banner}
     <form className="auth-form" onSubmit={(event) => form.submit(event, { email, password, remember })} noValidate={false}>
       <AuthInput id="email" label="Email address" type="email" placeholder="you@university.edu" autoComplete="email" value={email} onChange={setEmail} icon={<Mail />} />
       <div className="auth-field-group"><PasswordInput id="password" label="Password" autoComplete="current-password" value={password} onChange={setPassword} /><div className="auth-inline-options"><label className="auth-check-label"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} /><span className="auth-checkbox"><Check /></span>Remember me</label><Link href="/forgot-password" className="auth-text-link">Forgot password?</Link></div></div>
@@ -89,9 +94,10 @@ export function SignupForm({ onSubmit }: { onSubmit?: AuthSubmitHandler }) {
   </AuthCard>
 }
 
-export function ForgotPasswordForm({ onSubmit }: { onSubmit?: AuthSubmitHandler }) {
+export function ForgotPasswordForm({ onSubmit, banner }: { onSubmit?: AuthSubmitHandler; banner?: ReactNode }) {
   const [email, setEmail] = useState(""); const form = useAuthSubmit(onSubmit)
   return <AuthCard eyebrow="ACCOUNT RECOVERY" title="Forgot your password?" description="It happens. Enter the email linked to your account and we’ll send you a reset link.">
+    {banner}
     <form className="auth-form" onSubmit={(event) => form.submit(event, { email }, "If an account exists for that email, a password reset link is on its way.")}><AuthInput id="email" label="Email address" type="email" placeholder="you@university.edu" autoComplete="email" value={email} onChange={setEmail} icon={<Mail />} />{form.feedback}<AuthButton loading={form.loading}>Send reset link</AuthButton></form>
     <div className="auth-switch"><Link href="/login" className="auth-back-to-login">← Back to sign in</Link></div>
   </AuthCard>

@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
 import { AuthLayout } from "@/components/auth/auth-layout"
-import { ForgotPasswordForm } from "@/components/auth/auth-forms"
+import { SupabaseForgotPasswordForm } from "@/components/auth/supabase-auth-views"
 
 export const metadata: Metadata = {
   title: "Reset your password | AdaptIQ",
@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 export default function ForgotPasswordPage() {
   return (
     <AuthLayout>
-      <ForgotPasswordForm />
+      <SupabaseForgotPasswordForm />
     </AuthLayout>
   )
 }

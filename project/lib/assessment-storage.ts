@@ -63,7 +63,7 @@ function numbersMatch(left: number, right: number): boolean {
   return Math.abs(left - right) < 1e-8
 }
 
-function validateAttempts(value: unknown): string[] {
+export function validateAttempts(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return ["Attempts must be an array."]
   }

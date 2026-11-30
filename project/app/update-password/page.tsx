@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
 import { AuthLayout } from "@/components/auth/auth-layout"
-import { UpdatePasswordForm } from "@/components/auth/auth-forms"
+import { SupabaseUpdatePasswordForm } from "@/components/auth/supabase-auth-views"
 
 export const metadata: Metadata = {
   title: "Update your password | AdaptIQ",
@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 export default function UpdatePasswordPage() {
   return (
     <AuthLayout>
-      <UpdatePasswordForm />
+      <SupabaseUpdatePasswordForm />
     </AuthLayout>
   )
 }
