@@ -209,6 +209,22 @@ function Overview({
   sessionAttempts?: AssessmentEvaluation[]
   displayName: string
 }) {
+  const [formattedDate, setFormattedDate] = useState<string | null>(null)
+  useEffect(() => {
+    const formatOverviewDate = () =>
+      new Date()
+        .toLocaleDateString("en-US", {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+        })
+        .toUpperCase()
+    setFormattedDate(formatOverviewDate())
+    const interval = setInterval(() => setFormattedDate(formatOverviewDate()), 60_000)
+    return () => clearInterval(interval)
+  }, [])
+
   const fp = computeCognitiveFingerprint(sessionAttempts)
   const plan = generateStudyPlan(fp)
   const analytics = calculateProgressAnalytics(sessionAttempts)
@@ -243,7 +259,7 @@ function Overview({
       <div className="welcome-row">
         <div>
           <div className="eyebrow">
-            SATURDAY, NOVEMBER 21, 2026 <span className="eyebrow-line"/>
+            {formattedDate ?? "\u00A0"} <span className="eyebrow-line"/>
           </div>
           <h2>Good morning, {firstName(displayName)}<span className="greeting-dot">.</span></h2>
           <p>
