@@ -5,11 +5,13 @@ import {
   buildRecoveryRedirectUrl,
   buildSignupRedirectUrl,
   executeAuthCallback,
+  hasPkceVerifierCookie,
   isRecentEmailConfirmation,
   requestPasswordResetEmail,
   resolveAuthCallbackAction,
   updateRecoveredPassword,
   type AuthCallbackClient,
+  type AuthCallbackDiagnostic,
   type RecoveryAuthClient,
 } from "@/lib/supabase/password-recovery"
 import { sanitizeInternalRedirectPath } from "@/lib/supabase/redirects"
@@ -245,6 +247,7 @@ async function runTests() {
     },
   }
 
+  const signupDiagnostics: AuthCallbackDiagnostic[] = []
   const signupResult = await executeAuthCallback({
     action: resolveAuthCallbackAction({
       code: "signup-pkce-code",
@@ -256,20 +259,35 @@ async function runTests() {
     }),
     authClient: signupCallbackClient,
     onRetarget: retarget,
+    hasPkceVerifier: true,
+    onDiagnostic: (event) => signupDiagnostics.push(event),
     nowMs: fixedNow,
   })
   assert.deepEqual(signupResult, { targetPath: "/login?confirmed=1", ok: true })
   assert.equal(currentPath, "/login?confirmed=1")
   assert.equal(callbackSignOutCount, 1)
   assert.equal(cookieJar.get("sb-access-token"), "")
+  assert.deepEqual(signupDiagnostics, [
+    {
+      actionKind: "exchange_code",
+      hasCode: true,
+      hasPkceVerifier: true,
+      exchangeSucceeded: true,
+      errorMessage: null,
+      errorStatus: null,
+      getUserSucceeded: true,
+      redirectTo: "/login?confirmed=1",
+    },
+  ])
 
-  // 5b. Failed code exchange preserves cookies and redirects to /login?error=auth_callback_failed
+  // 5b. Failed code exchange WITH PKCE verifier present preserves cookies and redirects to /login?error=auth_callback_failed
   currentPath = "/dashboard"
   cookieJar.clear()
+  const failedDiagnostics: AuthCallbackDiagnostic[] = []
   const failedExchangeClient: AuthCallbackClient = {
     async exchangeCodeForSession() {
       cookieJar.set("sb-code-verifier", "cleared")
-      return { error: { message: "invalid flow state" } }
+      return { error: { message: "invalid flow state", status: 400 } }
     },
     async verifyOtp() {
       return { error: null }
@@ -293,12 +311,60 @@ async function runTests() {
     }),
     authClient: failedExchangeClient,
     onRetarget: retarget,
+    hasPkceVerifier: true,
+    onDiagnostic: (event) => failedDiagnostics.push(event),
     nowMs: fixedNow,
   })
   assert.deepEqual(failedResult, { targetPath: "/login?error=auth_callback_failed", ok: false })
   assert.equal(currentPath, "/login?error=auth_callback_failed")
   assert.equal(cookieJar.get("sb-code-verifier"), "cleared")
-  console.log("✓ Callback execution, signup confirmation, failed code exchange, and cookie propagation verified")
+  assert.deepEqual(failedDiagnostics, [
+    {
+      actionKind: "exchange_code",
+      hasCode: true,
+      hasPkceVerifier: true,
+      exchangeSucceeded: false,
+      errorMessage: "invalid flow state",
+      errorStatus: 400,
+      getUserSucceeded: null,
+      redirectTo: "/login?error=auth_callback_failed",
+    },
+  ])
+
+  // 5c. Missing PKCE verifier cookie detection & redirect to /login?error=pkce_verifier_missing
+  assert.equal(hasPkceVerifierCookie([]), false)
+  assert.equal(hasPkceVerifierCookie([{ name: "sb-ref-auth-token-code-verifier", value: "" }]), false)
+  assert.equal(hasPkceVerifierCookie([{ name: "sb-ref-auth-token-code-verifier", value: "verifier" }]), true)
+  assert.equal(hasPkceVerifierCookie([{ name: "sb-ref-auth-token-flow-abc12345-code-verifier", value: "verifier" }]), true)
+
+  currentPath = "/dashboard"
+  const missingVerifierDiagnostics: AuthCallbackDiagnostic[] = []
+  const missingVerifierResult = await executeAuthCallback({
+    action: resolveAuthCallbackAction({
+      code: "signup-pkce-code",
+      tokenHash: null,
+      type: null,
+      next: null,
+      error: null,
+      errorCode: null,
+    }),
+    authClient: failedExchangeClient,
+    onRetarget: retarget,
+    hasPkceVerifier: false,
+    onDiagnostic: (event) => missingVerifierDiagnostics.push(event),
+    nowMs: fixedNow,
+  })
+  assert.deepEqual(missingVerifierResult, { targetPath: "/login?error=pkce_verifier_missing", ok: false })
+  assert.equal(currentPath, "/login?error=pkce_verifier_missing")
+  assert.equal(missingVerifierDiagnostics[0]?.hasPkceVerifier, false)
+
+  // 5d. Proxy skips /auth/callback
+  const proxySource = fs.readFileSync(
+    path.resolve(process.cwd(), "lib/supabase/proxy.ts"),
+    "utf8",
+  )
+  assert.match(proxySource, /pathname\.startsWith\("\/auth\/callback"\)/)
+  console.log("✓ Callback execution, signup confirmation, missing PKCE verifier, failed code exchange, and cookie propagation verified")
 
   // 6. Login & Forgot-Password error banner layout regression checks
   const authFormsSource = fs.readFileSync(

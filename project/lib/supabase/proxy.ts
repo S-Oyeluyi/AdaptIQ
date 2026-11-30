@@ -2,6 +2,16 @@ import { createServerClient } from "@supabase/ssr"
 import { NextResponse, type NextRequest } from "next/server"
 
 export async function updateSession(request: NextRequest) {
+  const pathname = request.nextUrl.pathname
+
+  // Never intercept /auth/callback so PKCE verifier cookies and callback
+  // redirects are handled exclusively by the route handler.
+  if (pathname.startsWith("/auth/callback")) {
+    return NextResponse.next({
+      request,
+    })
+  }
+
   let supabaseResponse = NextResponse.next({
     request,
   })
@@ -33,7 +43,6 @@ export async function updateSession(request: NextRequest) {
 
   const { data } = await supabase.auth.getClaims()
   const isAuthenticated = Boolean(data?.claims?.sub)
-  const pathname = request.nextUrl.pathname
 
   const redirectWithCookies = (targetPath: string) => {
     const url = request.nextUrl.clone()

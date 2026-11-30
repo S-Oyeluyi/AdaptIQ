@@ -102,16 +102,40 @@ export type AuthCallbackAction =
   | { kind: "redirect_error"; targetPath: string }
 
 export interface AuthCallbackClient {
-  exchangeCodeForSession(code: string): Promise<{ error: { message: string } | null }>
+  exchangeCodeForSession(code: string): Promise<{
+    error: { message: string; status?: number } | null
+  }>
   verifyOtp(params: {
     token_hash: string
     type: EmailOtpType
-  }): Promise<{ error: { message: string } | null }>
+  }): Promise<{ error: { message: string; status?: number } | null }>
   getUser(): Promise<{
     data: { user: { id: string; email_confirmed_at?: string | null } | null }
-    error: { message: string } | null
+    error: { message: string; status?: number } | null
   }>
-  signOut(): Promise<{ error: { message: string } | null }>
+  signOut(): Promise<{ error: { message: string; status?: number } | null }>
+}
+
+export interface AuthCallbackDiagnostic {
+  actionKind: AuthCallbackAction["kind"]
+  hasCode: boolean
+  hasPkceVerifier: boolean
+  exchangeSucceeded: boolean | null
+  errorMessage: string | null
+  errorStatus: number | null
+  getUserSucceeded: boolean | null
+  redirectTo: string
+}
+
+export function hasPkceVerifierCookie(
+  cookies: ReadonlyArray<{ name: string; value?: string }>,
+): boolean {
+  return cookies.some(
+    (cookie) =>
+      cookie.name.endsWith("-code-verifier") &&
+      typeof cookie.value === "string" &&
+      cookie.value.length > 0,
+  )
 }
 
 export function isRecentEmailConfirmation(
@@ -129,11 +153,34 @@ export async function executeAuthCallback(params: {
   action: AuthCallbackAction
   authClient: AuthCallbackClient
   onRetarget: (targetPath: string) => void
+  hasPkceVerifier?: boolean
+  onDiagnostic?: (event: AuthCallbackDiagnostic) => void
   nowMs?: number
 }): Promise<{ targetPath: string; ok: boolean }> {
-  const { action, authClient, onRetarget, nowMs = Date.now() } = params
+  const {
+    action,
+    authClient,
+    onRetarget,
+    hasPkceVerifier = false,
+    onDiagnostic,
+    nowMs = Date.now(),
+  } = params
+
+  const emitDiagnostic = (event: AuthCallbackDiagnostic) => {
+    onDiagnostic?.(event)
+  }
 
   if (action.kind === "redirect_error") {
+    emitDiagnostic({
+      actionKind: action.kind,
+      hasCode: false,
+      hasPkceVerifier,
+      exchangeSucceeded: null,
+      errorMessage: null,
+      errorStatus: null,
+      getUserSucceeded: null,
+      redirectTo: action.targetPath,
+    })
     return { targetPath: action.targetPath, ok: false }
   }
 
@@ -143,18 +190,43 @@ export async function executeAuthCallback(params: {
       const errorPath =
         action.targetPath === "/update-password"
           ? "/forgot-password?error=otp_expired"
-          : "/login?error=auth_callback_failed"
+          : !hasPkceVerifier
+            ? "/login?error=pkce_verifier_missing"
+            : "/login?error=auth_callback_failed"
       onRetarget(errorPath)
+      emitDiagnostic({
+        actionKind: action.kind,
+        hasCode: true,
+        hasPkceVerifier,
+        exchangeSucceeded: false,
+        errorMessage: error.message,
+        errorStatus: typeof error.status === "number" ? error.status : null,
+        getUserSucceeded: null,
+        redirectTo: errorPath,
+      })
       return { targetPath: errorPath, ok: false }
     }
 
     let finalPath = action.targetPath
+    let getUserSucceeded: boolean | null = null
+
     if (finalPath === "/dashboard") {
-      const { data: userData } = await authClient.getUser()
+      const { data: userData, error: userError } = await authClient.getUser()
+      getUserSucceeded = !userError && Boolean(userData?.user)
       if (isRecentEmailConfirmation(userData?.user?.email_confirmed_at, nowMs)) {
         finalPath = "/login?confirmed=1"
         onRetarget(finalPath)
         await authClient.signOut()
+        emitDiagnostic({
+          actionKind: action.kind,
+          hasCode: true,
+          hasPkceVerifier,
+          exchangeSucceeded: true,
+          errorMessage: null,
+          errorStatus: null,
+          getUserSucceeded,
+          redirectTo: finalPath,
+        })
         return { targetPath: finalPath, ok: true }
       }
     }
@@ -163,6 +235,16 @@ export async function executeAuthCallback(params: {
       await authClient.signOut()
     }
 
+    emitDiagnostic({
+      actionKind: action.kind,
+      hasCode: true,
+      hasPkceVerifier,
+      exchangeSucceeded: true,
+      errorMessage: null,
+      errorStatus: null,
+      getUserSucceeded,
+      redirectTo: finalPath,
+    })
     return { targetPath: finalPath, ok: true }
   }
 
@@ -177,6 +259,16 @@ export async function executeAuthCallback(params: {
         ? "/forgot-password?error=otp_expired"
         : "/login?error=auth_callback_failed"
     onRetarget(errorPath)
+    emitDiagnostic({
+      actionKind: action.kind,
+      hasCode: false,
+      hasPkceVerifier,
+      exchangeSucceeded: false,
+      errorMessage: error.message,
+      errorStatus: typeof error.status === "number" ? error.status : null,
+      getUserSucceeded: null,
+      redirectTo: errorPath,
+    })
     return { targetPath: errorPath, ok: false }
   }
 
@@ -184,6 +276,16 @@ export async function executeAuthCallback(params: {
     await authClient.signOut()
   }
 
+  emitDiagnostic({
+    actionKind: action.kind,
+    hasCode: false,
+    hasPkceVerifier,
+    exchangeSucceeded: true,
+    errorMessage: null,
+    errorStatus: null,
+    getUserSucceeded: null,
+    redirectTo: action.targetPath,
+  })
   return { targetPath: action.targetPath, ok: true }
 }
 

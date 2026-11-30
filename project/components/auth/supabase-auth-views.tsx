@@ -86,9 +86,11 @@ function LoginFormWithParams() {
           <span>
             {callbackError === "otp_expired"
               ? "That authentication link has expired. Please sign in or request a new link."
-              : callbackError === "auth_callback_failed"
-                ? "We couldn’t verify that authentication link. Please sign in or request a new link."
-                : "The authentication link was invalid or incomplete. Please try again."}
+              : callbackError === "pkce_verifier_missing"
+                ? "Please open the confirmation link in the same browser where you signed up, or sign in directly."
+                : callbackError === "auth_callback_failed"
+                  ? "We couldn’t verify that authentication link. Please sign in or request a new link."
+                  : "The authentication link was invalid or incomplete. Please try again."}
           </span>
         </p>
       )}
