@@ -1,15 +1,11 @@
 "use client"
 
-import { useState, type FormEvent, Suspense } from "react"
+import { Suspense, useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Check, KeyRound, Mail } from "lucide-react"
 import {
-  AuthButton,
-  AuthInput,
+  ForgotPasswordForm,
   LoginForm,
-  PasswordInput,
-  PasswordStrength,
   SignupForm,
   UpdatePasswordForm,
   type AuthValues,
@@ -17,9 +13,8 @@ import {
 import { AuthCard } from "@/components/auth/auth-layout"
 import { createClient } from "@/lib/supabase/client"
 import {
-  requestRecoveryOtp,
+  requestPasswordResetEmail,
   updateRecoveredPassword,
-  verifyRecoveryOtp,
 } from "@/lib/supabase/password-recovery"
 import { sanitizeInternalRedirectPath } from "@/lib/supabase/redirects"
 
@@ -71,9 +66,11 @@ function LoginFormWithParams() {
     <>
       {callbackError && (
         <p className="auth-feedback error" role="status" aria-live="polite" style={{ marginBottom: "12px" }}>
-          {callbackError === "auth_callback_failed"
-            ? "We couldn’t verify that authentication link. Please sign in or request a new link."
-            : "The authentication link was invalid or incomplete. Please try again."}
+          {callbackError === "otp_expired"
+            ? "That authentication link has expired. Please sign in or request a new link."
+            : callbackError === "auth_callback_failed"
+              ? "We couldn’t verify that authentication link. Please sign in or request a new link."
+              : "The authentication link was invalid or incomplete. Please try again."}
         </p>
       )}
       <LoginForm onSubmit={handleLogin} />
@@ -142,255 +139,63 @@ export function SupabaseSignupForm() {
   return <SignupForm onSubmit={handleSignup} />
 }
 
-type RecoveryStep = "request" | "verify" | "update"
+function ForgotPasswordWithParams() {
+  const searchParams = useSearchParams()
+  const callbackError = searchParams.get("error")
 
-export function SupabaseForgotPasswordForm() {
-  const router = useRouter()
-  const [step, setStep] = useState<RecoveryStep>("request")
-  const [email, setEmail] = useState("")
-  const [code, setCode] = useState("")
-  const [password, setPassword] = useState("")
-  const [confirmPassword, setConfirmPassword] = useState("")
-  const [loading, setLoading] = useState(false)
-  const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null)
-
-  const passwordsMismatch = Boolean(password && confirmPassword && password !== confirmPassword)
-
-  async function handleRequestCode(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setNotice(null)
-    setLoading(true)
-    try {
-      const supabase = createClient()
-      await requestRecoveryOtp(supabase.auth, email)
-      setEmail(email.trim())
-      setStep("verify")
-      setNotice({
-        kind: "success",
-        text: "If an account exists for that email, a 6-digit recovery code is on its way.",
-      })
-    } catch (error) {
-      setNotice({
-        kind: "error",
-        text:
-          error instanceof Error && error.message.trim().length > 0
-            ? error.message
-            : "We couldn’t send the recovery code. Please try again.",
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function handleResendCode() {
-    setNotice(null)
-    setLoading(true)
-    try {
-      const supabase = createClient()
-      await requestRecoveryOtp(supabase.auth, email)
-      setNotice({
-        kind: "success",
-        text: "A fresh 6-digit recovery code has been sent to your email.",
-      })
-    } catch (error) {
-      setNotice({
-        kind: "error",
-        text:
-          error instanceof Error && error.message.trim().length > 0
-            ? error.message
-            : "We couldn’t resend the recovery code. Please try again.",
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function handleVerifyCode(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setNotice(null)
-    setLoading(true)
-    try {
-      const supabase = createClient()
-      await verifyRecoveryOtp(supabase.auth, email, code)
-      setStep("update")
-      setNotice({
-        kind: "success",
-        text: "Code verified. Choose a new password for your account.",
-      })
-    } catch (error) {
-      setNotice({
-        kind: "error",
-        text:
-          error instanceof Error && error.message.trim().length > 0
-            ? error.message
-            : "We couldn’t verify that code. Please check it and try again.",
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function handleUpdatePassword(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (passwordsMismatch) {
-      setNotice(null)
-      return
-    }
-    setNotice(null)
-    setLoading(true)
-    try {
-      const supabase = createClient()
-      await updateRecoveredPassword(supabase.auth, password, confirmPassword)
-      setNotice({
-        kind: "success",
-        text: "Your password has been updated. Redirecting to your dashboard…",
-      })
-      router.replace("/dashboard")
-      router.refresh()
-    } catch (error) {
-      setNotice({
-        kind: "error",
-        text:
-          error instanceof Error && error.message.trim().length > 0
-            ? error.message
-            : "We couldn’t update your password. Please try again.",
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const feedback = notice && (
-    <p className={`auth-feedback ${notice.kind}`} role="status" aria-live="polite">
-      {notice.kind === "success" && <Check aria-hidden="true" />}
-      {notice.text}
-    </p>
-  )
-
-  if (step === "verify") {
-    return (
-      <AuthCard
-        eyebrow="VERIFY RECOVERY CODE"
-        title="Enter your 6-digit code"
-        description={`Enter the 6-digit code sent to ${email} to verify your identity.`}
-      >
-        <form className="auth-form" onSubmit={handleVerifyCode}>
-          <AuthInput
-            id="recovery-code"
-            label="6-digit recovery code"
-            type="text"
-            inputMode="numeric"
-            maxLength={6}
-            placeholder="123456"
-            autoComplete="one-time-code"
-            value={code}
-            onChange={(value) => setCode(value.replace(/[^\d]/g, "").slice(0, 6))}
-            icon={<KeyRound />}
-          />
-          <div className="auth-inline-options">
-            <button
-              type="button"
-              className="auth-text-link"
-              style={{ background: "none", border: 0, padding: 0, cursor: "pointer" }}
-              disabled={loading}
-              onClick={handleResendCode}
-            >
-              Resend code
-            </button>
-            <button
-              type="button"
-              className="auth-text-link"
-              style={{ background: "none", border: 0, padding: 0, cursor: "pointer" }}
-              disabled={loading}
-              onClick={() => {
-                setCode("")
-                setNotice(null)
-                setStep("request")
-              }}
-            >
-              Change email
-            </button>
-          </div>
-          {feedback}
-          <AuthButton loading={loading}>Verify code</AuthButton>
-        </form>
-        <div className="auth-switch">
-          <Link href="/login" className="auth-back-to-login">← Back to sign in</Link>
-        </div>
-      </AuthCard>
-    )
-  }
-
-  if (step === "update") {
-    return (
-      <AuthCard
-        eyebrow="SECURE YOUR ACCOUNT"
-        title="Create a new password"
-        description="Choose a strong password you haven’t used before."
-      >
-        <form className="auth-form" onSubmit={handleUpdatePassword}>
-          <PasswordInput
-            id="password"
-            label="New password"
-            autoComplete="new-password"
-            value={password}
-            onChange={setPassword}
-          />
-          <PasswordStrength password={password} />
-          <PasswordInput
-            id="confirm-password"
-            label="Confirm new password"
-            placeholder="Re-enter your password"
-            autoComplete="new-password"
-            value={confirmPassword}
-            onChange={setConfirmPassword}
-            ariaInvalid={passwordsMismatch}
-            ariaDescribedBy={passwordsMismatch ? "recovery-password-mismatch" : undefined}
-          />
-          {passwordsMismatch && (
-            <p id="recovery-password-mismatch" className="auth-field-error" role="alert">
-              Passwords don’t match. Make sure both password fields are identical.
-            </p>
-          )}
-          {feedback}
-          <AuthButton loading={loading}>Update password</AuthButton>
-        </form>
-        <div className="auth-switch">
-          <Link href="/login" className="auth-back-to-login">← Back to sign in</Link>
-        </div>
-      </AuthCard>
-    )
+  async function handleForgotPassword(values: AuthValues) {
+    const email = asTrimmedString(values.email)
+    const supabase = createClient()
+    await requestPasswordResetEmail(supabase.auth, email, window.location.origin)
   }
 
   return (
-    <AuthCard
-      eyebrow="ACCOUNT RECOVERY"
-      title="Forgot your password?"
-      description="Enter the email linked to your account and we’ll send you a 6-digit recovery code."
-    >
-      <form className="auth-form" onSubmit={handleRequestCode}>
-        <AuthInput
-          id="email"
-          label="Email address"
-          type="email"
-          placeholder="you@university.edu"
-          autoComplete="email"
-          value={email}
-          onChange={setEmail}
-          icon={<Mail />}
-        />
-        {feedback}
-        <AuthButton loading={loading}>Send recovery code</AuthButton>
-      </form>
-      <div className="auth-switch">
-        <Link href="/login" className="auth-back-to-login">← Back to sign in</Link>
-      </div>
-    </AuthCard>
+    <>
+      {callbackError && (
+        <p className="auth-feedback error" role="status" aria-live="polite" style={{ marginBottom: "12px" }}>
+          {callbackError === "otp_expired"
+            ? "Your password reset link has expired or was already used. Request a new reset link below."
+            : "We couldn’t verify your password reset link. Please request a new reset link below."}
+        </p>
+      )}
+      <ForgotPasswordForm onSubmit={handleForgotPassword} />
+    </>
+  )
+}
+
+export function SupabaseForgotPasswordForm() {
+  return (
+    <Suspense fallback={<ForgotPasswordForm />}>
+      <ForgotPasswordWithParams />
+    </Suspense>
   )
 }
 
 export function SupabaseUpdatePasswordForm() {
   const router = useRouter()
+  const [sessionState, setSessionState] = useState<"checking" | "ready" | "missing">("checking")
+
+  useEffect(() => {
+    let active = true
+    const supabase = createClient()
+
+    supabase.auth.getUser().then(({ data, error }) => {
+      if (!active) return
+      setSessionState(!error && data.user ? "ready" : "missing")
+    })
+
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return
+      if (event === "PASSWORD_RECOVERY" || session?.user) {
+        setSessionState("ready")
+      }
+    })
+
+    return () => {
+      active = false
+      subscription.subscription.unsubscribe()
+    }
+  }, [])
 
   async function handleUpdatePassword(values: AuthValues) {
     const password = asString(values.password)
@@ -401,6 +206,26 @@ export function SupabaseUpdatePasswordForm() {
 
     router.replace("/dashboard")
     router.refresh()
+  }
+
+  if (sessionState === "missing") {
+    return (
+      <AuthCard
+        eyebrow="SECURE YOUR ACCOUNT"
+        title="Reset link expired"
+        description="Your password reset session is missing or has expired. Request a fresh link to continue."
+      >
+        <p className="auth-feedback error" role="status" aria-live="polite">
+          Your password reset link is invalid or has expired. Please request a new reset link.
+        </p>
+        <div className="auth-switch" style={{ marginTop: "16px" }}>
+          <Link href="/forgot-password">Request a new reset link</Link>
+        </div>
+        <div className="auth-switch">
+          <Link href="/login" className="auth-back-to-login">← Back to sign in</Link>
+        </div>
+      </AuthCard>
+    )
   }
 
   return <UpdatePasswordForm onSubmit={handleUpdatePassword} />

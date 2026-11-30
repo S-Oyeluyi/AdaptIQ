@@ -1,35 +1,28 @@
 import assert from "node:assert/strict"
 import {
-  normalizeRecoveryCode,
-  requestRecoveryOtp,
+  buildRecoveryRedirectUrl,
+  requestPasswordResetEmail,
+  resolveAuthCallbackAction,
   updateRecoveredPassword,
-  validateRecoveryCode,
-  verifyRecoveryOtp,
   type RecoveryAuthClient,
 } from "@/lib/supabase/password-recovery"
 
 async function runTests() {
-  console.log("=== STARTING PASSWORD RECOVERY OTP TESTS ===")
+  console.log("=== STARTING PASSWORD RECOVERY LINK & CALLBACK TESTS ===")
 
-  // 1. Code normalization & validation
-  assert.equal(normalizeRecoveryCode(" 123 456 "), "123456")
-  assert.equal(validateRecoveryCode(" 482910 "), "482910")
-  assert.throws(() => validateRecoveryCode("12345"), /6-digit/)
-  assert.throws(() => validateRecoveryCode("12ab56"), /6-digit/)
-  assert.throws(() => validateRecoveryCode(""), /6-digit/)
-  console.log("✓ 6-digit OTP validation verified")
+  // 1. Recovery redirect URL & email request
+  assert.equal(
+    buildRecoveryRedirectUrl("https://adaptiq.example.com/"),
+    "https://adaptiq.example.com/auth/callback?next=/update-password",
+  )
 
-  // 2. Request recovery OTP
-  let requestedEmail: string | null = null
+  let capturedEmail: string | null = null
+  let capturedRedirectTo: string | undefined
+
   const mockClient: RecoveryAuthClient = {
-    async resetPasswordForEmail(email) {
-      requestedEmail = email
-      return { error: null }
-    },
-    async verifyOtp({ email, token, type }) {
-      assert.equal(email, "learner@example.com")
-      assert.equal(token, "654321")
-      assert.equal(type, "recovery")
+    async resetPasswordForEmail(email, options) {
+      capturedEmail = email
+      capturedRedirectTo = options?.redirectTo
       return { error: null }
     },
     async getUser() {
@@ -41,27 +34,98 @@ async function runTests() {
     },
   }
 
-  await assert.rejects(() => requestRecoveryOtp(mockClient, "   "), /email address/i)
-  await requestRecoveryOtp(mockClient, "  learner@example.com  ")
-  assert.equal(requestedEmail, "learner@example.com")
-  console.log("✓ Recovery OTP request verified")
-
-  // 3. Verify recovery OTP & error mapping
-  await assert.rejects(() => verifyRecoveryOtp(mockClient, "learner@example.com", "12"), /6-digit/)
-  await verifyRecoveryOtp(mockClient, "learner@example.com", "654 321")
-
-  const expiredClient: Pick<RecoveryAuthClient, "verifyOtp"> = {
-    async verifyOtp() {
-      return { error: { message: "Email link is invalid or has expired (otp_expired)" } }
-    },
-  }
   await assert.rejects(
-    () => verifyRecoveryOtp(expiredClient, "learner@example.com", "654321"),
-    /invalid or has expired/i,
+    () => requestPasswordResetEmail(mockClient, "   ", "https://adaptiq.example.com"),
+    /email address/i,
   )
-  console.log("✓ Recovery OTP verification and otp_expired error mapping verified")
 
-  // 4. Update password validation & session requirement
+  await requestPasswordResetEmail(
+    mockClient,
+    "  learner@example.com  ",
+    "https://adaptiq.example.com",
+  )
+  assert.equal(capturedEmail, "learner@example.com")
+  assert.equal(
+    capturedRedirectTo,
+    "https://adaptiq.example.com/auth/callback?next=/update-password",
+  )
+  console.log("✓ Recovery email request & redirectTo verified")
+
+  // 2. Auth callback routing (PKCE code, OTP token_hash, otp_expired, open redirect)
+  assert.deepEqual(
+    resolveAuthCallbackAction({
+      code: "pkce-code-123",
+      tokenHash: null,
+      type: null,
+      next: "/update-password",
+      error: null,
+      errorCode: null,
+    }),
+    { kind: "exchange_code", code: "pkce-code-123", targetPath: "/update-password" },
+  )
+
+  assert.deepEqual(
+    resolveAuthCallbackAction({
+      code: null,
+      tokenHash: "hash-abc",
+      type: "recovery",
+      next: null,
+      error: null,
+      errorCode: null,
+    }),
+    { kind: "verify_otp", tokenHash: "hash-abc", otpType: "recovery", targetPath: "/update-password" },
+  )
+
+  assert.deepEqual(
+    resolveAuthCallbackAction({
+      code: "pkce-code-123",
+      tokenHash: null,
+      type: null,
+      next: "https://evil.example.com/phish",
+      error: null,
+      errorCode: null,
+    }),
+    { kind: "exchange_code", code: "pkce-code-123", targetPath: "/dashboard" },
+  )
+
+  assert.deepEqual(
+    resolveAuthCallbackAction({
+      code: null,
+      tokenHash: null,
+      type: "recovery",
+      next: "/update-password",
+      error: "access_denied",
+      errorCode: "otp_expired",
+    }),
+    { kind: "redirect_error", targetPath: "/forgot-password?error=otp_expired" },
+  )
+
+  assert.deepEqual(
+    resolveAuthCallbackAction({
+      code: null,
+      tokenHash: null,
+      type: null,
+      next: null,
+      error: "access_denied",
+      errorCode: "otp_expired",
+    }),
+    { kind: "redirect_error", targetPath: "/login?error=otp_expired" },
+  )
+
+  assert.deepEqual(
+    resolveAuthCallbackAction({
+      code: null,
+      tokenHash: null,
+      type: null,
+      next: null,
+      error: null,
+      errorCode: null,
+    }),
+    { kind: "redirect_error", targetPath: "/login?error=invalid_auth_callback" },
+  )
+  console.log("✓ Auth callback routing, recovery target, and open-redirect protection verified")
+
+  // 3. Password update validation & recovery session requirement
   await assert.rejects(
     () => updateRecoveredPassword(mockClient, "short", "short"),
     /at least 8 characters/i,
@@ -76,7 +140,7 @@ async function runTests() {
       return { data: { user: null }, error: null }
     },
     async updateUser() {
-      throw new Error("Should not call updateUser without a session")
+      throw new Error("Should not call updateUser without an active recovery session")
     },
   }
   await assert.rejects(
@@ -85,9 +149,9 @@ async function runTests() {
   )
 
   await updateRecoveredPassword(mockClient, "NewStrongPass9!", "NewStrongPass9!")
-  console.log("✓ Password update and session guard verified")
+  console.log("✓ Password update and recovery session guard verified")
 
-  console.log("=== ALL PASSWORD RECOVERY OTP TESTS PASSED ===")
+  console.log("=== ALL PASSWORD RECOVERY LINK & CALLBACK TESTS PASSED ===")
 }
 
 void runTests().catch((error) => {

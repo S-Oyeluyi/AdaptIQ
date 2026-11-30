@@ -1,10 +1,11 @@
+import type { EmailOtpType } from "@supabase/supabase-js"
+import { sanitizeInternalRedirectPath } from "./redirects"
+
 export interface RecoveryAuthClient {
-  resetPasswordForEmail(email: string): Promise<{ error: { message: string } | null }>
-  verifyOtp(params: {
-    email: string
-    token: string
-    type: "recovery"
-  }): Promise<{ error: { message: string } | null }>
+  resetPasswordForEmail(
+    email: string,
+    options?: { redirectTo?: string },
+  ): Promise<{ error: { message: string } | null }>
   getUser(): Promise<{
     data: { user: { id: string } | null }
     error: { message: string } | null
@@ -12,25 +13,27 @@ export interface RecoveryAuthClient {
   updateUser(attributes: { password: string }): Promise<{ error: { message: string } | null }>
 }
 
-export function normalizeRecoveryCode(raw: string): string {
-  return raw.replace(/\s+/g, "").trim()
-}
+export const ALLOWED_AUTH_OTP_TYPES = new Set<EmailOtpType>([
+  "signup",
+  "recovery",
+  "invite",
+  "magiclink",
+  "email_change",
+  "email",
+])
 
-export function validateRecoveryCode(raw: string): string {
-  const code = normalizeRecoveryCode(raw)
-  if (!/^\d{6}$/.test(code)) {
-    throw new Error("Please enter the 6-digit verification code sent to your email.")
-  }
-  return code
+export function buildRecoveryRedirectUrl(origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, "")
+  return `${cleanOrigin}/auth/callback?next=/update-password`
 }
 
 export function formatRecoveryError(message: string): string {
   const lower = message.toLowerCase()
-  if (lower.includes("otp_expired") || lower.includes("expired") || lower.includes("invalid token") || lower.includes("token has expired")) {
-    return "That 6-digit code is invalid or has expired. Please request a new code."
+  if (lower.includes("otp_expired") || lower.includes("expired") || lower.includes("invalid")) {
+    return "Your password reset link is invalid or has expired. Please request a new reset link."
   }
   if (lower.includes("rate limit") || lower.includes("too many requests") || lower.includes("security purposes")) {
-    return "Too many attempts. Please wait a moment before requesting or verifying another code."
+    return "Too many reset requests. Please wait a moment before trying again."
   }
   if (lower.includes("same password") || lower.includes("should be different")) {
     return "Please choose a new password that differs from your current password."
@@ -38,36 +41,18 @@ export function formatRecoveryError(message: string): string {
   return message
 }
 
-export async function requestRecoveryOtp(
+export async function requestPasswordResetEmail(
   authClient: Pick<RecoveryAuthClient, "resetPasswordForEmail">,
   rawEmail: string,
+  origin: string,
 ): Promise<void> {
   const email = rawEmail.trim()
   if (!email) {
     throw new Error("Please enter your email address.")
   }
 
-  const { error } = await authClient.resetPasswordForEmail(email)
-  if (error) {
-    throw new Error(formatRecoveryError(error.message))
-  }
-}
-
-export async function verifyRecoveryOtp(
-  authClient: Pick<RecoveryAuthClient, "verifyOtp">,
-  rawEmail: string,
-  rawToken: string,
-): Promise<void> {
-  const email = rawEmail.trim()
-  if (!email) {
-    throw new Error("Email address is required to verify your recovery code.")
-  }
-
-  const token = validateRecoveryCode(rawToken)
-  const { error } = await authClient.verifyOtp({
-    email,
-    token,
-    type: "recovery",
+  const { error } = await authClient.resetPasswordForEmail(email, {
+    redirectTo: buildRecoveryRedirectUrl(origin),
   })
 
   if (error) {
@@ -90,12 +75,73 @@ export async function updateRecoveredPassword(
   const { data: userData, error: userError } = await authClient.getUser()
   if (userError || !userData.user) {
     throw new Error(
-      "Your recovery session is missing or expired. Please verify a new 6-digit code.",
+      "Your password reset session is missing or expired. Please request a new reset link.",
     )
   }
 
   const { error } = await authClient.updateUser({ password })
   if (error) {
     throw new Error(formatRecoveryError(error.message))
+  }
+}
+
+export type AuthCallbackAction =
+  | { kind: "exchange_code"; code: string; targetPath: string }
+  | { kind: "verify_otp"; tokenHash: string; otpType: EmailOtpType; targetPath: string }
+  | { kind: "redirect_error"; targetPath: string }
+
+export function resolveAuthCallbackAction(params: {
+  code: string | null
+  tokenHash: string | null
+  type: string | null
+  next: string | null
+  error: string | null
+  errorCode: string | null
+}): AuthCallbackAction {
+  const safeNext = sanitizeInternalRedirectPath(params.next, "/dashboard")
+
+  if (params.error || params.errorCode) {
+    const isRecoveryFlow = safeNext === "/update-password" || params.type === "recovery"
+    if (params.errorCode === "otp_expired") {
+      return {
+        kind: "redirect_error",
+        targetPath: isRecoveryFlow
+          ? "/forgot-password?error=otp_expired"
+          : "/login?error=otp_expired",
+      }
+    }
+    return {
+      kind: "redirect_error",
+      targetPath: isRecoveryFlow
+        ? "/forgot-password?error=auth_callback_failed"
+        : "/login?error=auth_callback_failed",
+    }
+  }
+
+  if (params.code) {
+    return {
+      kind: "exchange_code",
+      code: params.code,
+      targetPath: safeNext,
+    }
+  }
+
+  if (params.tokenHash && params.type && ALLOWED_AUTH_OTP_TYPES.has(params.type as EmailOtpType)) {
+    const otpType = params.type as EmailOtpType
+    const targetPath =
+      otpType === "recovery" && !params.next
+        ? "/update-password"
+        : safeNext
+    return {
+      kind: "verify_otp",
+      tokenHash: params.tokenHash,
+      otpType,
+      targetPath,
+    }
+  }
+
+  return {
+    kind: "redirect_error",
+    targetPath: "/login?error=invalid_auth_callback",
   }
 }
