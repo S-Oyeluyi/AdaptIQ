@@ -14,9 +14,9 @@ export function AuthInput({ id, label, type = "text", placeholder, autoComplete,
   return <div className="auth-field"><label htmlFor={id}>{label}</label><div className="auth-input-wrap">{icon && <span className="auth-input-icon" aria-hidden="true">{icon}</span>}<input id={id} name={id} type={type} placeholder={placeholder} autoComplete={autoComplete} value={value} onChange={(event) => onChange(event.target.value)} required={required} /></div></div>
 }
 
-export function PasswordInput(props: Omit<FieldProps, "type" | "icon">) {
+export function PasswordInput(props: Omit<FieldProps, "type" | "icon"> & { ariaInvalid?: boolean; ariaDescribedBy?: string }) {
   const [visible, setVisible] = useState(false)
-  return <div className="auth-field"><label htmlFor={props.id}>{props.label}</label><div className="auth-input-wrap"><span className="auth-input-icon" aria-hidden="true"><LockKeyhole /></span><input id={props.id} name={props.id} type={visible ? "text" : "password"} placeholder={props.placeholder ?? "At least 8 characters"} autoComplete={props.autoComplete} value={props.value} onChange={(event) => props.onChange(event.target.value)} required={props.required ?? true} /><button type="button" className="auth-password-toggle" onClick={() => setVisible(!visible)} aria-label={visible ? "Hide password" : "Show password"} aria-pressed={visible}>{visible ? <EyeOff /> : <Eye />}</button></div></div>
+  return <div className="auth-field"><label htmlFor={props.id}>{props.label}</label><div className="auth-input-wrap"><span className="auth-input-icon" aria-hidden="true"><LockKeyhole /></span><input id={props.id} name={props.id} type={visible ? "text" : "password"} placeholder={props.placeholder ?? "At least 8 characters"} autoComplete={props.autoComplete} value={props.value} onChange={(event) => props.onChange(event.target.value)} required={props.required ?? true} aria-invalid={props.ariaInvalid || undefined} aria-describedby={props.ariaDescribedBy} /><button type="button" className="auth-password-toggle" onClick={() => setVisible(!visible)} aria-label={visible ? "Hide password" : "Show password"} aria-pressed={visible}>{visible ? <EyeOff /> : <Eye />}</button></div></div>
 }
 
 export function AuthButton({ children, loading = false }: { children: ReactNode; loading?: boolean }) {
@@ -69,9 +69,10 @@ export function LoginForm({ onSubmit }: { onSubmit?: AuthSubmitHandler }) {
 
 export function SignupForm({ onSubmit }: { onSubmit?: AuthSubmitHandler }) {
   const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [confirm, setConfirm] = useState(""); const [terms, setTerms] = useState(false)
+  const passwordsMismatch = Boolean(password && confirm && password !== confirm)
   const form = useAuthSubmit(onSubmit)
   function submit(event: FormEvent<HTMLFormElement>) {
-    if (password !== confirm) { event.preventDefault(); form.clearNotice(); return }
+    if (passwordsMismatch) { event.preventDefault(); form.clearNotice(); return }
     void form.submit(event, { name, email, password, confirmPassword: confirm, terms }, "Your account request was received. Check your email to verify your address.")
   }
   return <AuthCard eyebrow="START YOUR JOURNEY" title="Create your account" description="A more personal way to learn starts here." size="wide">
@@ -79,9 +80,9 @@ export function SignupForm({ onSubmit }: { onSubmit?: AuthSubmitHandler }) {
       <AuthInput id="full-name" label="Full name" placeholder="Alex Morgan" autoComplete="name" value={name} onChange={setName} icon={<UserRound />} />
       <AuthInput id="email" label="Email address" type="email" placeholder="you@university.edu" autoComplete="email" value={email} onChange={setEmail} icon={<Mail />} />
       <PasswordInput id="password" label="Password" autoComplete="new-password" value={password} onChange={setPassword} /><PasswordStrength password={password} />
-      <PasswordInput id="confirm-password" label="Confirm password" placeholder="Re-enter your password" autoComplete="new-password" value={confirm} onChange={setConfirm} />
-      {password && confirm && password !== confirm && <p className="auth-field-error" role="alert">Passwords don’t match.</p>}
-      <label className="auth-check-label auth-terms"><input type="checkbox" checked={terms} onChange={(event) => setTerms(event.target.checked)} required /><span className="auth-checkbox"><Check /></span><span>I agree to the <Link href="/terms" className="auth-text-link">Terms of Service</Link> and <Link href="/privacy" className="auth-text-link">Privacy Policy</Link>.</span></label>
+      <PasswordInput id="confirm-password" label="Confirm password" placeholder="Re-enter your password" autoComplete="new-password" value={confirm} onChange={setConfirm} ariaInvalid={passwordsMismatch} ariaDescribedBy={passwordsMismatch ? "signup-password-mismatch" : undefined} />
+      {passwordsMismatch && <p id="signup-password-mismatch" className="auth-field-error" role="alert">Passwords don’t match. Make sure both password fields are identical.</p>}
+      <label className="auth-check-label auth-terms"><input type="checkbox" checked={terms} onChange={(event) => setTerms(event.target.checked)} required /><span className="auth-checkbox"><Check /></span><span>I agree to the Terms of Service and Privacy Policy.</span></label>
       {form.feedback}<AuthButton loading={form.loading}>Create account</AuthButton>
     </form>
     <div className="auth-switch">Already have an account? <Link href="/login">Sign in <ArrowRight /></Link></div>
@@ -97,13 +98,15 @@ export function ForgotPasswordForm({ onSubmit }: { onSubmit?: AuthSubmitHandler 
 }
 
 export function UpdatePasswordForm({ onSubmit }: { onSubmit?: AuthSubmitHandler }) {
-  const [password, setPassword] = useState(""); const [confirm, setConfirm] = useState(""); const form = useAuthSubmit(onSubmit)
+  const [password, setPassword] = useState(""); const [confirm, setConfirm] = useState("")
+  const passwordsMismatch = Boolean(password && confirm && password !== confirm)
+  const form = useAuthSubmit(onSubmit)
   function submit(event: FormEvent<HTMLFormElement>) {
-    if (password !== confirm) { event.preventDefault(); form.clearNotice(); return }
+    if (passwordsMismatch) { event.preventDefault(); form.clearNotice(); return }
     void form.submit(event, { password, confirmPassword: confirm }, "Your password has been updated.")
   }
   return <AuthCard eyebrow="SECURE YOUR ACCOUNT" title="Create a new password" description="Choose a strong password you haven’t used before.">
-    <form className="auth-form" onSubmit={submit}><PasswordInput id="password" label="New password" autoComplete="new-password" value={password} onChange={setPassword} /><PasswordStrength password={password} /><PasswordInput id="confirm-password" label="Confirm new password" placeholder="Re-enter your password" autoComplete="new-password" value={confirm} onChange={setConfirm} />{password && confirm && password !== confirm && <p className="auth-field-error" role="alert">Passwords don’t match.</p>}{form.feedback}<AuthButton loading={form.loading}>Update password</AuthButton></form>
+    <form className="auth-form" onSubmit={submit}><PasswordInput id="password" label="New password" autoComplete="new-password" value={password} onChange={setPassword} /><PasswordStrength password={password} /><PasswordInput id="confirm-password" label="Confirm new password" placeholder="Re-enter your password" autoComplete="new-password" value={confirm} onChange={setConfirm} ariaInvalid={passwordsMismatch} ariaDescribedBy={passwordsMismatch ? "update-password-mismatch" : undefined} />{passwordsMismatch && <p id="update-password-mismatch" className="auth-field-error" role="alert">Passwords don’t match. Make sure both password fields are identical.</p>}{form.feedback}<AuthButton loading={form.loading}>Update password</AuthButton></form>
     <div className="auth-switch"><Link href="/login" className="auth-back-to-login">← Back to sign in</Link></div>
   </AuthCard>
 }
