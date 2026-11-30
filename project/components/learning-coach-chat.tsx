@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react"
 import {
   BookOpenText,
   Bot,
@@ -23,6 +23,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from "@/components/ui/message-scroller"
 
 type ChatRole = "user" | "assistant"
@@ -62,6 +63,116 @@ const suggestions = [
 
 const MAX_HISTORY_MESSAGES = 12
 const CHAT_ENDPOINT = "/api/learning/chat"
+
+/**
+ * Inner component that lives inside MessageScrollerProvider so it can call
+ * useMessageScroller(). Scrolls the viewport to the user's latest message
+ * immediately after submission, then follows the typing indicator.
+ */
+type TranscriptProps = {
+  messages: ChatMessage[]
+  isTyping: boolean
+  copiedId: number | null
+  onCopy: (message: ChatMessage) => void
+  onRegenerate: (id: number) => void
+  scrollToUserMessageIdRef: RefObject<string | null>
+}
+
+function Transcript({
+  messages,
+  isTyping,
+  copiedId,
+  onCopy,
+  onRegenerate,
+  scrollToUserMessageIdRef,
+}: TranscriptProps) {
+  const { scrollToMessage, scrollToEnd } = useMessageScroller()
+
+  // Scroll to the submitted user message immediately after it appears.
+  useEffect(() => {
+    const id = scrollToUserMessageIdRef.current
+    if (!id) return
+    const scrolled = scrollToMessage(id, { align: "start", behavior: "smooth" })
+    if (scrolled) {
+      scrollToUserMessageIdRef.current = null
+    }
+  })
+
+  // While the AI is typing, keep the latest content visible.
+  useEffect(() => {
+    if (isTyping) {
+      scrollToEnd({ behavior: "smooth" })
+    }
+  }, [isTyping, messages.length, scrollToEnd])
+
+  return (
+    <MessageScroller className="coach-transcript">
+      <MessageScrollerViewport className="coach-transcript-viewport">
+        <MessageScrollerContent className="coach-transcript-content">
+          {messages.map((message) => (
+            <MessageScrollerItem
+              key={message.id}
+              messageId={String(message.id)}
+              scrollAnchor
+              className="coach-transcript-item"
+            >
+              <Message align={message.role === "user" ? "end" : "start"} className="coach-message-row">
+                {message.role === "assistant" && (
+                  <MessageAvatar className="coach-assistant-avatar"><Bot aria-hidden="true" /></MessageAvatar>
+                )}
+                <MessageContent className="coach-message-content">
+                  <div className="coach-message-meta">
+                    <span>{message.role === "assistant" ? "Learning Coach" : "You"}</span>
+                    <time>{message.time}</time>
+                  </div>
+                  <Bubble
+                    align={message.role === "user" ? "end" : "start"}
+                    variant={message.role === "user" ? "muted" : "outline"}
+                    className={`coach-bubble ${message.role === "user" ? "coach-bubble-user" : "coach-bubble-assistant"}`}
+                  >
+                    <BubbleContent><MessageText content={message.content} /></BubbleContent>
+                  </Bubble>
+                  {message.role === "assistant" && (
+                    <div className="coach-message-actions" aria-label="Response actions">
+                      <button
+                        type="button"
+                        aria-label={copiedId === message.id ? "Copied response" : "Copy response"}
+                        title={copiedId === message.id ? "Copied" : "Copy response"}
+                        onClick={() => onCopy(message)}
+                      >
+                        {copiedId === message.id ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Regenerate response"
+                        title="Regenerate response"
+                        disabled={isTyping}
+                        onClick={() => onRegenerate(message.id)}
+                      >
+                        <RefreshCw aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </MessageContent>
+              </Message>
+            </MessageScrollerItem>
+          ))}
+          {isTyping && (
+            <MessageScrollerItem scrollAnchor className="coach-transcript-item">
+              <Message className="coach-message-row">
+                <MessageAvatar className="coach-assistant-avatar"><Bot aria-hidden="true" /></MessageAvatar>
+                <MessageContent className="coach-message-content">
+                  <div className="coach-message-meta"><span>Learning Coach</span><span className="coach-typing-label">Thinking</span></div>
+                  <div className="coach-typing-indicator" role="status" aria-label="Learning Coach is typing"><i /><i /><i /></div>
+                </MessageContent>
+              </Message>
+            </MessageScrollerItem>
+          )}
+        </MessageScrollerContent>
+      </MessageScrollerViewport>
+    </MessageScroller>
+  )
+}
 
 function MessageText({ content }: { content: string }) {
   const lines = content.split("\n")
@@ -123,6 +234,11 @@ export function LearningCoachChat() {
   const abortControllerRef = useRef<AbortController | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  /**
+   * Tracks the ID (as string) of the last user message submitted.
+   * The inner Transcript component reads this via a ref to avoid re-renders.
+   */
+  const scrollToUserMessageIdRef = useRef<string | null>(null)
 
   useEffect(() => () => {
     abortControllerRef.current?.abort()
@@ -220,6 +336,9 @@ export function LearningCoachChat() {
     }
     const updatedConversation = [...messages, userMessage]
 
+    // Record the user message ID so the Transcript component can scroll to it.
+    scrollToUserMessageIdRef.current = String(userMessage.id)
+
     setMessages(updatedConversation)
     setDraft("")
     void requestAssistantReply(updatedConversation)
@@ -308,62 +427,14 @@ export function LearningCoachChat() {
           </div>
         ) : (
           <MessageScrollerProvider>
-            <MessageScroller className="coach-transcript">
-              <MessageScrollerViewport className="coach-transcript-viewport">
-                <MessageScrollerContent className="coach-transcript-content">
-                  {messages.map((message) => (
-                    <MessageScrollerItem key={message.id} scrollAnchor className="coach-transcript-item">
-                      <Message align={message.role === "user" ? "end" : "start"} className="coach-message-row">
-                        {message.role === "assistant" && (
-                          <MessageAvatar className="coach-assistant-avatar"><Bot aria-hidden="true" /></MessageAvatar>
-                        )}
-                        <MessageContent className="coach-message-content">
-                          <div className="coach-message-meta">
-                            <span>{message.role === "assistant" ? "Learning Coach" : "You"}</span>
-                            <time>{message.time}</time>
-                          </div>
-                          <Bubble align={message.role === "user" ? "end" : "start"} variant={message.role === "user" ? "muted" : "outline"} className={`coach-bubble ${message.role === "user" ? "coach-bubble-user" : "coach-bubble-assistant"}`}>
-                            <BubbleContent><MessageText content={message.content} /></BubbleContent>
-                          </Bubble>
-                          {message.role === "assistant" && (
-                            <div className="coach-message-actions" aria-label="Response actions">
-                              <button
-                                type="button"
-                                aria-label={copiedId === message.id ? "Copied response" : "Copy response"}
-                                title={copiedId === message.id ? "Copied" : "Copy response"}
-                                onClick={() => void handleCopy(message)}
-                              >
-                                {copiedId === message.id ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="Regenerate response"
-                                title="Regenerate response"
-                                disabled={isTyping}
-                                onClick={() => regenerateResponse(message.id)}
-                              >
-                                <RefreshCw aria-hidden="true" />
-                              </button>
-                            </div>
-                          )}
-                        </MessageContent>
-                      </Message>
-                    </MessageScrollerItem>
-                  ))}
-                  {isTyping && (
-                    <MessageScrollerItem scrollAnchor className="coach-transcript-item">
-                      <Message className="coach-message-row">
-                        <MessageAvatar className="coach-assistant-avatar"><Bot aria-hidden="true" /></MessageAvatar>
-                        <MessageContent className="coach-message-content">
-                          <div className="coach-message-meta"><span>Learning Coach</span><span className="coach-typing-label">Thinking</span></div>
-                          <div className="coach-typing-indicator" role="status" aria-label="Learning Coach is typing"><i /><i /><i /></div>
-                        </MessageContent>
-                      </Message>
-                    </MessageScrollerItem>
-                  )}
-                </MessageScrollerContent>
-              </MessageScrollerViewport>
-            </MessageScroller>
+            <Transcript
+              messages={messages}
+              isTyping={isTyping}
+              copiedId={copiedId}
+              onCopy={handleCopy}
+              onRegenerate={regenerateResponse}
+              scrollToUserMessageIdRef={scrollToUserMessageIdRef}
+            />
           </MessageScrollerProvider>
         )}
 
