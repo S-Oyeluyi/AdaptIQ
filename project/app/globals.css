@@ -864,7 +864,7 @@ button:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid
 .coach-suggestion-arrow { position: absolute; top: 12px; right: 13px; color: #647b8f; font-size: 13px; transition: color .18s ease, transform .18s ease; }
 .coach-suggestion:hover .coach-suggestion-arrow { transform: translate(2px,-2px); color: #22d3ee; }
 .coach-transcript { flex: 1; min-height: 0; }
-.coach-transcript-viewport { padding: 22px clamp(16px, 5vw, 64px) 18px; }
+.coach-transcript-viewport { flex: 1; min-height: 0; padding: 22px clamp(16px, 5vw, 64px) 18px; }
 .coach-transcript-content { gap: 21px; }
 .coach-transcript-item { width: 100%; }
 .coach-message-row { align-items: flex-start; gap: 10px; }

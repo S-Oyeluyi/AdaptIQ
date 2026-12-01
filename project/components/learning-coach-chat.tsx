@@ -86,34 +86,46 @@ function Transcript({
   onRegenerate,
   scrollToUserMessageIdRef,
 }: TranscriptProps) {
-  const { scrollToMessage, scrollToEnd } = useMessageScroller()
+  const { scrollToMessage } = useMessageScroller()
+  const viewportRef = useRef<HTMLDivElement>(null)
 
-  // Scroll to the submitted user message immediately after it appears.
+  // Verify the newly submitted user message sits near the top of the
+  // scrollable viewport without jumping to the bottom of the transcript.
+  // If MessageScroller's anchor observer did not already position it near
+  // the top edge, explicitly scroll it there once layout settles.
   useEffect(() => {
     const id = scrollToUserMessageIdRef.current
     if (!id) return
-    const scrolled = scrollToMessage(id, { align: "start", behavior: "smooth" })
-    if (scrolled) {
-      scrollToUserMessageIdRef.current = null
-    }
-  })
 
-  // While the AI is typing, keep the latest content visible.
-  useEffect(() => {
-    if (isTyping) {
-      scrollToEnd({ behavior: "smooth" })
+    const rafId = window.requestAnimationFrame(() => {
+      if (scrollToUserMessageIdRef.current === id) {
+        scrollToUserMessageIdRef.current = null
+      }
+      const viewport = viewportRef.current
+      const targetEl = viewport?.querySelector<HTMLElement>(`[data-message-id="${id}"]`)
+      if (viewport && targetEl) {
+        const offsetFromTop = targetEl.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+        if (offsetFromTop >= 0 && offsetFromTop <= 40) {
+          return
+        }
+      }
+      scrollToMessage(id, { align: "start", behavior: "smooth" })
+    })
+
+    return () => {
+      window.cancelAnimationFrame(rafId)
     }
-  }, [isTyping, messages.length, scrollToEnd])
+  }, [messages.length, scrollToMessage, scrollToUserMessageIdRef])
 
   return (
     <MessageScroller className="coach-transcript">
-      <MessageScrollerViewport className="coach-transcript-viewport">
+      <MessageScrollerViewport ref={viewportRef} className="coach-transcript-viewport">
         <MessageScrollerContent className="coach-transcript-content">
           {messages.map((message) => (
             <MessageScrollerItem
               key={message.id}
               messageId={String(message.id)}
-              scrollAnchor
+              scrollAnchor={message.role === "user"}
               className="coach-transcript-item"
             >
               <Message align={message.role === "user" ? "end" : "start"} className="coach-message-row">
@@ -158,7 +170,7 @@ function Transcript({
             </MessageScrollerItem>
           ))}
           {isTyping && (
-            <MessageScrollerItem scrollAnchor className="coach-transcript-item">
+            <MessageScrollerItem className="coach-transcript-item">
               <Message className="coach-message-row">
                 <MessageAvatar className="coach-assistant-avatar"><Bot aria-hidden="true" /></MessageAvatar>
                 <MessageContent className="coach-message-content">
@@ -426,7 +438,11 @@ export function LearningCoachChat() {
             </div>
           </div>
         ) : (
-          <MessageScrollerProvider>
+          <MessageScrollerProvider
+            defaultScrollPosition="last-anchor"
+            scrollMargin={20}
+            scrollPreviousItemPeek={0}
+          >
             <Transcript
               messages={messages}
               isTyping={isTyping}

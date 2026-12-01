@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
 import { QUESTIONS, ASSESSMENTS, TOPICS } from "../lib/assessment-data"
 import { evaluateAssessment, type AssessmentEvaluation } from "../lib/assessment-engine"
 import { computeCognitiveFingerprint } from "../lib/cognitive-fingerprint"
@@ -213,6 +215,25 @@ async function runFrontendIntegrationTests() {
   )
   assert.equal(recoveredResult.explanation, mockMistakeResponse.explanation)
   console.log("✓ Error handling and retry flow verified")
+
+  // 6. Chat auto-scroll to submitted user message (no scrollToEnd override)
+  console.log("[6] Verifying LearningCoachChat scroll-to-prompt invariants...")
+  const chatSource = fs.readFileSync(
+    path.resolve(process.cwd(), "components/learning-coach-chat.tsx"),
+    "utf8",
+  )
+  assert.match(chatSource, /defaultScrollPosition="last-anchor"/)
+  assert.match(chatSource, /scrollPreviousItemPeek=\{0\}/)
+  assert.match(chatSource, /scrollAnchor=\{message\.role === "user"\}/)
+  assert.doesNotMatch(chatSource, /scrollToEnd\s*\(/)
+  assert.match(chatSource, /scrollToMessage\(id,\s*\{\s*align:\s*"start",\s*behavior:\s*"smooth"\s*\}\)/)
+
+  const cssSource = fs.readFileSync(
+    path.resolve(process.cwd(), "app/globals.css"),
+    "utf8",
+  )
+  assert.match(cssSource, /\.coach-transcript-viewport\s*\{[^}]*flex:\s*1;\s*min-height:\s*0;/)
+  console.log("✓ Chat scroll-to-prompt invariants verified")
 
   console.log("=== ALL LEARNING COACH FRONTEND INTEGRATION TESTS PASSED ===")
 }
